@@ -1,0 +1,53 @@
+# vm-download-test: gets the published class VM exactly the way the course page tells a student to, on real Windows,
+# macOS and Linux machines: the three lines to paste, nothing else. Run it after every release and after any change to
+# the download instructions (Actions, vm-download-test, Run workflow).
+name: vm-download-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: The three lines a student pastes into PowerShell
+        shell: powershell
+        run: |
+          mkdir $HOME\pmity-vm -Force; cd $HOME\pmity-vm
+          curl.exe -L -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-assemble-vm.bat
+          .\pmity-assemble-vm.bat
+      - name: pmity-lab.ova is in the pmity-vm folder and is the published file
+        shell: powershell
+        run: |
+          cd $HOME\pmity-vm
+          $want = (curl.exe -sL https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-lab.ova.sha256).Split(' ')[0]
+          $got = (Get-FileHash pmity-lab.ova -Algorithm SHA256).Hash.ToLower()
+          Write-Host "published $want"; Write-Host "here      $got"
+          if ($got -ne $want) { exit 1 }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: The three lines a student pastes into Terminal
+        run: |
+          mkdir -p ~/pmity-vm && cd ~/pmity-vm
+          curl -L -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-assemble-vm.sh
+          bash pmity-assemble-vm.sh
+      - name: pmity-lab.ova is in the pmity-vm folder and is the published file
+        run: |
+          cd ~/pmity-vm && curl -sL -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-lab.ova.sha256
+          shasum -a 256 -c pmity-lab.ova.sha256
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: The three lines a student pastes into Terminal
+        run: |
+          mkdir -p ~/pmity-vm && cd ~/pmity-vm
+          curl -L -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-assemble-vm.sh
+          bash pmity-assemble-vm.sh
+      - name: pmity-lab.ova is in the pmity-vm folder and is the published file
+        run: |
+          cd ~/pmity-vm && curl -sL -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-lab.ova.sha256
+          sha256sum -c pmity-lab.ova.sha256

@@ -284,7 +284,31 @@ jobs:
           cat > "$W/notes.md" <<EOF
           Class VM for the PMITY Starter one-day course (pmity-starter-00-meetup), Ubuntu 24.04 LTS Desktop, x86-64.
 
-          **Download every file below into one folder**, then run \`pmity-assemble-vm.bat\` (Windows) or \`bash pmity-assemble-vm.sh\` (Linux, Intel Mac). It checks each piece, joins them into \`pmity-lab.ova\` and checks the result. Then import \`pmity-lab.ova\` into VirtualBox.
+          ## Get the VM: one script downloads it, checks it and puts it together
+
+          You do not download the pieces by hand. Paste each line and press Enter after each.
+
+          **Windows** (open PowerShell: Start menu, type PowerShell, press Enter)
+
+          \`\`\`
+          mkdir \$HOME\\pmity-vm -Force; cd \$HOME\\pmity-vm
+          curl.exe -L -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-assemble-vm.bat
+          .\\pmity-assemble-vm.bat
+          \`\`\`
+
+          **Linux or Intel Mac** (open Terminal)
+
+          \`\`\`
+          mkdir -p ~/pmity-vm && cd ~/pmity-vm
+          curl -L -O https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-assemble-vm.sh
+          bash pmity-assemble-vm.sh
+          \`\`\`
+
+          The script downloads every piece, checks each one, joins them into \`pmity-lab.ova\` and checks the result. It ends with \`pmity-lab.ova is complete\`; the file is then in the folder \`pmity-vm\` in your home folder. You need about 8 GB of free disk space while it runs. If the download is cut off, run the last line again: it continues where it stopped.
+
+          Without typing: save \`pmity-assemble-vm.bat\` (Windows) or \`pmity-assemble-vm.sh\` (Linux, Intel Mac) from the list below into an empty folder. Windows: double-click it (if Windows warns, choose More info, then Run anyway). Linux or Mac: open Terminal, type \`bash\` and a space, drag the file into the window, press Enter.
+
+          Then, in VirtualBox: File, Import Appliance, choose \`pmity-lab.ova\`. Start the VM and log in as \`student\`, password \`pmity\`.
 
           - Size: $SIZE in $PIECES pieces
           - SHA-256 of pmity-lab.ova: \`$SHA256\`
