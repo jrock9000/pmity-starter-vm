@@ -1,0 +1,216 @@
+name: Build and publish the offline course
+
+# The whole PMITY Starter course in one zip, for students with slow or costly internet (owner, 2026-12-03): built from a
+# course commit's deliver/web (exactly what pmity.com/starter/ serves) plus the narration MP3s, by course/offline/make.py.
+# Published in the release "starter-course" of this public repository, never marked latest (the class VM's releases are
+# the latest ones, and the VM's download lines rely on that):
+#   pmity-starter-offline-<sha12>.zip   what the scripts download (the name changes with the content)
+#   pmity-starter-offline.zip (+ .sha256)  the same bytes under a fixed name, for the course page's direct link
+#   pmity-get-course.bat, pmity-get-course.sh  download, check, unpack onto the Desktop, open
+# Then the course page's lines are run on real Windows, macOS and Linux machines, against the published files.
+# Run it after every delivery of the course to pmity.com (Actions, course-offline, Run workflow, course_ref = that commit).
+
+on:
+  workflow_dispatch:
+    inputs:
+      course_ref:
+        description: "Commit or branch of jrock9000/pmity-starter-courses (its deliver/web is what goes in the zip)"
+        required: false
+        default: main
+        type: string
+      publish:
+        description: "Publish (off: build and test only)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: course-offline
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  COURSE_REPO: jrock9000/pmity-starter-courses
+  TAG: starter-course
+  BASE: https://github.com/jrock9000/pmity-starter-vm/releases/download/starter-course
+
+jobs:
+  build:
+    name: Build, test and publish the zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      zip: ${{ steps.make.outputs.zip }}
+    steps:
+      - name: Fetch the course
+        id: course
+        env:
+          DEPLOY_KEY: ${{ secrets.STARTER_COURSES_DEPLOY_KEY }}
+          REF: ${{ inputs.course_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then echo "::error::secret STARTER_COURSES_DEPLOY_KEY is not set"; exit 1; fi
+          k="$RUNNER_TEMP/course-key"; (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$k")
+          ssh-keyscan -t ed25519 github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $k -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --quiet --no-checkout --filter=blob:none "git@github.com:${COURSE_REPO}.git" "$RUNNER_TEMP/course"
+          cd "$RUNNER_TEMP/course"
+          sha=$(git rev-parse --verify --quiet "origin/$REF^{commit}" || git rev-parse --verify --quiet "$REF^{commit}" \
+                || { git fetch --quiet origin "$REF" && git rev-parse FETCH_HEAD; })
+          git checkout --quiet "$sha"
+          rm -f "$k"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "course commit $sha"
+
+      - name: Narration MP3s (course/voicepack.py fill, from this repository's draft release; each checked)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/course"
+          python3 course/voicepack.py fill deliver/web/voice
+          ls deliver/web/voice/*.mp3 | wc -l
+
+      - name: Build the zip and the two scripts (course/offline/make.py)
+        id: make
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/course"
+          O="$RUNNER_TEMP/off"
+          python3 course/offline/make.py "$O"
+          ls -l "$O"
+          echo "zip=$(cd "$O" && ls pmity-starter-offline-*.zip)" >> "$GITHUB_OUTPUT"
+
+      - name: The Mac/Linux script against the files just built (fresh folder, test Desktop)
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/off"; T="$RUNNER_TEMP/try"; rm -rf "$T"; mkdir -p "$T/dl" "$T/Desktop"
+          cp "$O/pmity-get-course.sh" "$T/dl/"
+          cd "$T/dl"
+          PMITY_COURSE_URL="file://$O" PMITY_DESKTOP="$T/Desktop" PMITY_NO_OPEN=1 bash pmity-get-course.sh
+          test -f "$T/Desktop/pmity-starter/START-HERE.html"
+          test -f "$T/Desktop/pmity-starter/pmity-starter-00-meetup.html"
+          PMITY_COURSE_URL="file://$O" PMITY_DESKTOP="$T/Desktop" PMITY_NO_OPEN=1 bash pmity-get-course.sh | grep -q "already on your Desktop"
+          (cd "$O" && sha256sum -c pmity-starter-offline.zip.sha256)
+          cmp "$O/pmity-starter-offline.zip" "$O/${{ steps.make.outputs.zip }}"
+
+      - name: Publish in the release starter-course (never marked latest)
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.make.outputs.zip }}
+          COURSE_SHA: ${{ steps.course.outputs.sha }}
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/off"; R="$GITHUB_REPOSITORY"
+          size=$(awk -v b="$(stat -c %s "$O/$ZIP")" 'BEGIN{printf "%.0f MB", b/1e6}')
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          The whole PMITY Starter course for a computer with slow or costly internet: download it once (about $size), then
+          open it any time with no internet. The course on the web is https://pmity.com/starter/pmity-starter-00-meetup.html
+
+          **Windows** (open PowerShell: Start menu, type PowerShell, press Enter). Paste each line and press Enter after each.
+
+          \`\`\`
+          cd \$HOME\\Downloads
+          curl.exe -L -O $BASE/pmity-get-course.bat
+          .\\pmity-get-course.bat
+          \`\`\`
+
+          **Mac or Linux** (open Terminal)
+
+          \`\`\`
+          cd ~/Downloads
+          curl -L -O $BASE/pmity-get-course.sh
+          bash pmity-get-course.sh
+          \`\`\`
+
+          The script downloads the course, checks it, puts the folder \`pmity-starter\` on your Desktop and opens it. Next
+          time: open that folder and double-click \`START-HERE\`. If the download is cut off, paste the last line again.
+
+          Without typing: download \`pmity-starter-offline.zip\` below. Windows: right-click it, Extract All, Extract, then
+          open the folder \`pmity-starter\` and double-click \`START-HERE\`. Mac: double-click it, open the folder
+          \`pmity-starter\` and double-click \`START-HERE\`.
+
+          - Built from course commit ${COURSE_SHA:0:7}: $size, SHA-256 \`$(cut -d' ' -f1 "$O/pmity-starter-offline.zip.sha256")\`
+          EOF
+          if ! gh release view "$TAG" -R "$R" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$R" --title "Course for offline use" --notes-file "$RUNNER_TEMP/notes.md" --latest=false
+          fi
+          gh release edit "$TAG" -R "$R" --notes-file "$RUNNER_TEMP/notes.md" --latest=false
+          gh release upload "$TAG" -R "$R" --clobber "$O/$ZIP" "$O/pmity-starter-offline.zip" \
+            "$O/pmity-starter-offline.zip.sha256" "$O/pmity-get-course.bat" "$O/pmity-get-course.sh"
+          # keep this zip and the one before it (a student mid-download with the previous script can still finish)
+          gh release view "$TAG" -R "$R" --json assets --jq '.assets | map(select(.name | test("^pmity-starter-offline-[0-9a-f]{12}\\.zip$"))) | sort_by(.createdAt) | reverse | .[2:][] | .name' \
+            | while read -r old; do [ "$old" = "$ZIP" ] || gh release delete-asset "$TAG" "$old" -R "$R" -y; done
+          gh release view "$TAG" -R "$R" --json assets --jq '.assets[] | "\(.name) \(.size)"'
+          echo "Published: $GITHUB_SERVER_URL/$R/releases/tag/$TAG ($ZIP)" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    needs: build
+    if: inputs.publish
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: The three lines a student pastes into PowerShell
+        shell: powershell
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          cd $HOME\Downloads
+          curl.exe -L -O https://github.com/jrock9000/pmity-starter-vm/releases/download/starter-course/pmity-get-course.bat
+          .\pmity-get-course.bat
+      - name: The course is on the Desktop, complete; a second run only opens it
+        shell: powershell
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          $d = Join-Path ([Environment]::GetFolderPath('Desktop')) 'pmity-starter'
+          if (-not (Test-Path (Join-Path $d 'START-HERE.html'))) { Write-Host "no START-HERE.html in $d"; exit 1 }
+          $n = @(Get-ChildItem (Join-Path $d 'voice') -Filter *.mp3).Count; Write-Host "$n recordings in $d"
+          if ($n -lt 400) { exit 1 }
+          cd $HOME\Downloads
+          $out = cmd /c "pmity-get-course.bat < NUL" | Out-String; Write-Host $out
+          if ($out -notmatch 'already on your Desktop') { exit 1 }
+  mac:
+    needs: build
+    if: inputs.publish
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: The three lines a student pastes into Terminal
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          mkdir -p ~/Downloads && cd ~/Downloads
+          curl -L -O https://github.com/jrock9000/pmity-starter-vm/releases/download/starter-course/pmity-get-course.sh
+          bash pmity-get-course.sh
+      - name: The course is on the Desktop, complete; a second run only opens it
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          test -f ~/Desktop/pmity-starter/START-HERE.html
+          n=$(ls ~/Desktop/pmity-starter/voice/*.mp3 | wc -l); echo "$n recordings"; [ "$n" -ge 400 ]
+          cd ~/Downloads && bash pmity-get-course.sh | grep "already on your Desktop"
+  linux:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: The three lines a student pastes into Terminal
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          mkdir -p ~/Downloads && cd ~/Downloads
+          curl -L -O https://github.com/jrock9000/pmity-starter-vm/releases/download/starter-course/pmity-get-course.sh
+          bash pmity-get-course.sh
+      - name: The course is on the Desktop, complete; a second run only opens it
+        env:
+          PMITY_NO_OPEN: "1"
+        run: |
+          D=$(xdg-user-dir DESKTOP 2>/dev/null || echo ~/Desktop); [ -d "$D/pmity-starter" ] || D=~/Desktop
+          test -f "$D/pmity-starter/START-HERE.html"
+          n=$(ls "$D"/pmity-starter/voice/*.mp3 | wc -l); echo "$n recordings"; [ "$n" -ge 400 ]
+          cd ~/Downloads && bash pmity-get-course.sh | grep "already on your Desktop"
