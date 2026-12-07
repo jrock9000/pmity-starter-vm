@@ -5,6 +5,25 @@ course (`pmity-starter-00-meetup`). The course page is at https://pmity.com/star
 
 ## Get the VM
 
+### One click (the course page's Windows, Mac and Linux buttons)
+
+**Windows:** download [pmity-vm-windows.bat](https://github.com/jrock9000/pmity-starter-vm/releases/download/vm-setup/pmity-vm-windows.bat)
+and open it. If Windows says "Windows protected your PC", choose More info, then Run anyway.
+
+**Mac (Intel) or Linux:** open Terminal, paste this line and press Enter:
+
+```
+bash -c "$(curl -fsSL https://github.com/jrock9000/pmity-starter-vm/releases/download/vm-setup/pmity-vm.sh)"
+```
+
+It makes the folder `pmity-vm` in your home folder, downloads the VM (about 3.7 GB, in pieces, every piece checked),
+joins it into `pmity-lab.ova`, deletes the pieces, and puts the VM into VirtualBox if VirtualBox is installed. Run it
+again any time: it continues where it stopped and never imports twice. On a Mac with an Apple processor (M1 or later)
+it stops before downloading: the ready-made VM is built for Intel and AMD processors. The sources and their tests are
+in `setup/`; the workflow `vm-setup` tests them on Windows, macOS and Linux and publishes them in the release `vm-setup`.
+
+### Step by step
+
 One script downloads the VM, checks it and puts it together. You do not download the pieces by hand.
 Paste each line and press Enter after each.
 
