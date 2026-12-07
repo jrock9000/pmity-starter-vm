@@ -1,0 +1,175 @@
+# vm-setup: the one-click VM setup the course page's Windows, Mac and Linux buttons use.
+#
+#   setup/pmity-vm-windows.bat   the Windows button downloads it; the student opens it
+#   setup/pmity-vm.sh            the Mac and Linux buttons copy a line that runs it:
+#                                bash -c "$(curl -fsSL .../releases/download/vm-setup/pmity-vm.sh)"
+#
+# Each makes the folder pmity-vm in the home folder, runs the latest class VM's assemble script there (download in
+# pieces, checks, join), deletes the pieces and, when VirtualBox is installed, imports the VM once.
+#
+# This workflow checks them against a small fake VM (setup/check.py), then runs them for real on Windows, an Intel Mac,
+# an Apple-silicon Mac and Linux: the full 3.7 GB download, the published checksum, and the VirtualBox import where
+# VirtualBox can be installed. Only when every run passes does it publish both files in the release "vm-setup" of this
+# public repository, never marked latest (the class VM's releases are the latest ones, and the VM's download lines
+# rely on that), and check the published files are the tested ones.
+name: vm-setup
+on:
+  push:
+    branches: [main]
+    paths: [setup/**, .github/workflows/vm-setup.yml]
+  pull_request:
+    paths: [setup/**, .github/workflows/vm-setup.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  COURSE_REPO: jrock9000/pmity-starter-courses
+  SHA_URL: https://github.com/jrock9000/pmity-starter-vm/releases/latest/download/pmity-lab.ova.sha256
+jobs:
+  fake:
+    name: Every case against a small fake VM (bash and PowerShell)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The course's assemble templates (read-only deploy key)
+        env:
+          DEPLOY_KEY: ${{ secrets.STARTER_COURSES_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then echo "::error::secret STARTER_COURSES_DEPLOY_KEY is not set"; exit 1; fi
+          k="$RUNNER_TEMP/course-key"; (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$k")
+          ssh-keyscan -t ed25519 github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $k -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --quiet --depth 1 --filter=blob:none --sparse "git@github.com:${COURSE_REPO}.git" "$RUNNER_TEMP/course"
+          git -C "$RUNNER_TEMP/course" sparse-checkout set course/assemble
+          rm -f "$k"
+      - name: setup/check.py
+        run: python3 setup/check.py "$RUNNER_TEMP/course/course"
+
+  windows:
+    name: Windows, real download, VirtualBox import
+    needs: fake
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VirtualBox (as a student would, before the course)
+        shell: powershell
+        run: |
+          choco install virtualbox -y --no-progress
+          if (-not (Test-Path "$env:ProgramFiles\Oracle\VirtualBox\VBoxManage.exe")) { Write-Host "::warning::VirtualBox did not install; the import is not tested here" }
+      - name: Open pmity-vm-windows.bat (cmd runs it as a double-click does; pause gets no key)
+        shell: cmd
+        run: cmd /c "setup\pmity-vm-windows.bat < NUL"
+      - name: pmity-lab.ova is the published file, pieces deleted, VM in VirtualBox
+        shell: powershell
+        run: |
+          $d = Join-Path $HOME 'pmity-vm'
+          $want = (curl.exe -sL $env:SHA_URL).Split(' ')[0]
+          $got = (Get-FileHash (Join-Path $d 'pmity-lab.ova') -Algorithm SHA256).Hash.ToLower()
+          Write-Host "published $want"; Write-Host "here      $got"
+          if ($got -ne $want) { exit 1 }
+          if (Get-ChildItem $d -Filter 'pmity-lab.ova.part*') { Write-Host "pieces not deleted"; exit 1 }
+          $vbm = "$env:ProgramFiles\Oracle\VirtualBox\VBoxManage.exe"
+          if (Test-Path $vbm) { $l = & $vbm list vms; Write-Host $l; if (-not ($l -match '^"pmity-lab" ')) { exit 1 } }
+      - name: Open it again (no download, no second import)
+        shell: cmd
+        run: cmd /c "setup\pmity-vm-windows.bat < NUL" | findstr /C:"Nothing to do" /C:"left as it is" /C:"not installed yet"
+
+  linux:
+    name: Linux, real download, VirtualBox import
+    needs: fake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VirtualBox (its kernel module is not needed to import)
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q virtualbox || true
+          VBoxManage --version || echo "::warning::VirtualBox did not install; the import is not tested here"
+      - name: The line the Linux button copies (run from this commit's file)
+        run: bash -c "$(cat setup/pmity-vm.sh)"
+      - name: pmity-lab.ova is the published file, pieces deleted, VM in VirtualBox
+        run: |
+          set -euo pipefail
+          cd ~/pmity-vm && curl -sL -o pmity-lab.ova.sha256 "$SHA_URL" && sha256sum -c pmity-lab.ova.sha256
+          if ls pmity-lab.ova.part* 2>/dev/null; then echo "pieces not deleted"; exit 1; fi
+          if command -v VBoxManage >/dev/null; then VBoxManage list vms | tee /dev/stderr | grep -q '^"pmity-lab" '; fi
+      - name: Run it again (no download, no second import)
+        run: bash -c "$(cat setup/pmity-vm.sh)" | tee /dev/stderr | grep -qE 'left as it is|not installed yet'
+
+  mac-intel:
+    name: Intel Mac, real download
+    needs: fake
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: The line the Mac button copies (run from this commit's file)
+        run: bash -c "$(cat setup/pmity-vm.sh)" | tee "$RUNNER_TEMP/out.txt"
+      - name: pmity-lab.ova is the published file, pieces deleted, says how to finish
+        run: |
+          set -euo pipefail
+          cd ~/pmity-vm && curl -sL -o pmity-lab.ova.sha256 "$SHA_URL" && shasum -a 256 -c pmity-lab.ova.sha256
+          if ls pmity-lab.ova.part* 2>/dev/null; then echo "pieces not deleted"; exit 1; fi
+          grep -qE 'Done\. Open VirtualBox|VirtualBox is not installed yet' "$RUNNER_TEMP/out.txt"
+
+  mac-apple:
+    name: Apple-silicon Mac, stops before downloading
+    needs: fake
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The line the Mac button copies
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = arm64 ]
+          bash -c "$(cat setup/pmity-vm.sh)" | tee "$RUNNER_TEMP/out.txt"
+          grep -q 'Apple processor' "$RUNNER_TEMP/out.txt" && grep -q 'Path 2' "$RUNNER_TEMP/out.txt"
+          [ ! -e ~/pmity-vm ]
+
+  publish:
+    name: Publish in the release vm-setup (never marked latest)
+    needs: [windows, linux, mac-intel, mac-apple]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload both files
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          One-click setup of the PMITY class VM, used by the course page's Windows, Mac and Linux buttons.
+
+          **Windows:** download `pmity-vm-windows.bat` and open it (if Windows says "Windows protected your PC": More info, then Run anyway).
+
+          **Mac (Intel) or Linux:** open Terminal and paste:
+
+          ```
+          bash -c "$(curl -fsSL https://github.com/jrock9000/pmity-starter-vm/releases/download/vm-setup/pmity-vm.sh)"
+          ```
+
+          Each makes the folder `pmity-vm` in your home folder, downloads the latest class VM (about 3.7 GB, in pieces, every piece checked), joins it into `pmity-lab.ova`, and puts it into VirtualBox if VirtualBox is installed. Run it again any time: it continues where it stopped and never imports twice.
+          EOF
+          if ! gh release view vm-setup -R "$R" >/dev/null 2>&1; then
+            gh release create vm-setup -R "$R" --title "Class VM setup (one click)" --notes-file "$RUNNER_TEMP/notes.md" --latest=false
+          fi
+          gh release edit vm-setup -R "$R" --notes-file "$RUNNER_TEMP/notes.md" --latest=false
+          gh release upload vm-setup -R "$R" --clobber setup/pmity-vm.sh setup/pmity-vm-windows.bat
+      - name: The published files are the tested ones, and latest is still the class VM
+        run: |
+          set -euo pipefail
+          for f in pmity-vm.sh pmity-vm-windows.bat; do
+            curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/$R/releases/download/vm-setup/$f"
+            cmp "$RUNNER_TEMP/$f" "setup/$f" && echo "published $f = tested"
+          done
+          latest=$(gh release view -R "$R" --json tagName --jq .tagName)
+          echo "latest: $latest"; case "$latest" in starter-vm-*) ;; *) echo "::error::latest is $latest"; exit 1 ;; esac
