@@ -6,7 +6,8 @@ name: Encode and check the course narration
 #
 # Input: asset <set>-voice-wav.tar on the DRAFT release named by `tag` (drafts are visible only to the repository's
 # collaborators). Output: <set>-voice-mp3.tar (manifest.json + <key>.mp3) and a report on the same draft release:
-# report.json for the Starter course (set=starter), lgs-report.json for Linux Getting Started (set=lgs). Nothing is published.
+# report.json for the Starter course (set=starter), <set>-report.json for every other set: lgs-report.json for
+# Linux Getting Started (set=lgs), adv-report.json for Advanced Starter (set=adv). Nothing is published.
 
 on:
   workflow_dispatch:
@@ -16,11 +17,11 @@ on:
         required: true
         type: string
       set:
-        description: "Which narration: starter (the Starter course) or lgs (Linux Getting Started)"
+        description: "Which narration: starter (the Starter course), lgs (Linux Getting Started) or adv (Advanced Starter)"
         required: false
         default: starter
         type: choice
-        options: [starter, lgs]
+        options: [starter, lgs, adv]
 
 concurrency:
   group: voice-encode
