@@ -211,6 +211,40 @@ jobs:
           kill "$(cat $V/qemu.pid)" 2>/dev/null || true; rm -rf "$V"
           [ "$rc" = 0 ] || { echo "::error::course/lgs/check.py --vm failed (see lgs-check-vm.log)"; exit 1; }
 
+      - name: Advanced Starter on the VM (adv-setup for every module, then course/lgs/check.py --course adv --vm; ADV-1)
+        # The same as the Linux Getting Started step above, for the second course (course/adv, coursedef.py ADV): every
+        # module's practice setup and every scene, lab and question run on a fresh copy of the .ova's disk over SSH.
+        # Skipped while the course has no built pages. Any mismatch fails the release before it is published; the log
+        # (adv-check-vm.log, kept below) lists each expected and actual output, which Claude CLI writes back into the modules.
+        run: |
+          set -euo pipefail
+          cd "$W/course"
+          if ! ls course/out/adv/student/*.html >/dev/null 2>&1; then echo "no Advanced Starter pages: skipped"; exit 0; fi
+          export NODE_PATH="$(npm root -g)"
+          V="$W/advvm"; mkdir -p "$V"
+          sudo tar -xf ova/out/pmity-lab.ova -C "$V" --wildcards '*.vmdk'
+          sudo qemu-img convert -O qcow2 "$V"/*.vmdk "$V/adv.qcow2"; sudo rm -f "$V"/*.vmdk; sudo chown "$(id -u)" "$V/adv.qcow2"
+          acc=tcg; [ -w /dev/kvm ] && acc=kvm
+          qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m 4096 -smp 2 -accel $acc -display none -serial file:$V/serial.log \
+            -drive file=$V/adv.qcow2,if=none,id=d0 -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
+            -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12222-:22 -device e1000,netdev=n0,addr=03 -vga std -pidfile $V/qemu.pid -daemonize
+          vm() { sshpass -p pmity ssh -p 12222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 student@127.0.0.1 "$@"; }
+          for i in $(seq 1 90); do vm true 2>/dev/null && break; sleep 10; done
+          vm true
+          bad=0
+          # module numbers from the module files (course/adv/advNN_*.py; 99 is the final project)
+          for t in $(ls course/adv/adv[0-9][0-9]_*.py | sed -E 's#.*/adv0?([0-9]+)_.*#\1#'); do
+            set +e; out=$(vm "adv-setup $t" 2>&1 </dev/null); st=$?; set -e
+            echo "adv-setup $t (exit $st):"; echo "$out" | sed 's/^/    /'
+            { [ $st = 0 ] && echo "$out" | grep -Eq "ready|nothing to set up"; } || bad=1
+          done
+          set +e
+          python3 course/lgs/check.py --course adv --vm 2>&1 | tee "$W/adv-check-vm.log"; rc=${PIPESTATUS[0]}
+          set -e
+          kill "$(cat $V/qemu.pid)" 2>/dev/null || true; rm -rf "$V"
+          [ $bad = 0 ] || { echo "::error::adv-setup did not finish on every module"; exit 1; }
+          [ "$rc" = 0 ] || { echo "::error::course/lgs/check.py --course adv --vm failed (see adv-check-vm.log)"; exit 1; }
+
       - name: Keep the lab report
         if: always()
         uses: actions/upload-artifact@v4
@@ -220,6 +254,7 @@ jobs:
             ${{ env.W }}/labtest-vm.report.txt
             ${{ env.W }}/labtest-vm.log
             ${{ env.W }}/lgs-check-vm.log
+            ${{ env.W }}/adv-check-vm.log
           if-no-files-found: ignore
 
       - name: Pieces, checksum and assemble scripts
