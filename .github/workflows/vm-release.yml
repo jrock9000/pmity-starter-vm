@@ -232,8 +232,9 @@ jobs:
           for i in $(seq 1 90); do vm true 2>/dev/null && break; sleep 10; done
           vm true
           bad=0
-          # module numbers from the module files (course/adv/advNN_*.py; 99 is the final project)
-          for t in $(ls course/adv/adv[0-9][0-9]_*.py | sed -E 's#.*/adv0?([0-9]+)_.*#\1#'); do
+          # module numbers from coursedef.py (ADV.modules: adv01_layers, adv02_ip, ...; 99 is the final project), each once
+          for t in $(cd course && python3 -c 'from coursedef import ADV; print(" ".join(str(int(m[3:5])) for m in ADV.modules))'); do
+            [ -f "course/adv/$(cd course && python3 -c "from coursedef import ADV; print([m for m in ADV.modules if int(m[3:5])==$t][0])").py" ] || { echo "adv-setup $t: module not written yet, skipped"; continue; }
             set +e; out=$(vm "adv-setup $t" 2>&1 </dev/null); st=$?; set -e
             echo "adv-setup $t (exit $st):"; echo "$out" | sed 's/^/    /'
             { [ $st = 0 ] && echo "$out" | grep -Eq "ready|nothing to set up"; } || bad=1
