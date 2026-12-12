@@ -30,7 +30,9 @@ on:
         type: boolean
 
 concurrency:
-  group: vm-release
+  # Publishing runs one at a time; check-only runs (publish=false) each get their own group per course commit,
+  # so several modules can be VM-checked in parallel without a new request cancelling a waiting one.
+  group: vm-release-${{ inputs.publish && 'publish' || inputs.course_ref }}
   cancel-in-progress: false
 
 permissions:
