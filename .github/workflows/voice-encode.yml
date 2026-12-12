@@ -61,5 +61,14 @@ jobs:
           cd "$RUNNER_TEMP/mp3"
           R=report.json; [ "$SET" = starter ] || R="$SET-report.json"
           cp report.json "$RUNNER_TEMP/$R"
+          # Several course branches encode into the same <set>-voice-mp3.tar. Keep every clip the asset already has
+          # (another branch's manifest may still name it); only manifest.json is this encode's own. A clip with the
+          # same name is never replaced here: the name is the hash of its text, so it is the same narration.
+          old="$RUNNER_TEMP/old-mp3"; mkdir -p "$old"
+          if gh release download "$TAG" -p "$SET-voice-mp3.tar" -D "$old" 2>/dev/null; then
+            tar -xf "$old/$SET-voice-mp3.tar" -C "$old" --wildcards '*.mp3'
+            kept=0; for f in "$old"/*.mp3; do b=$(basename "$f"); [ -e "$b" ] || { cp "$f" "$b"; kept=$((kept+1)); }; done
+            echo "kept $kept clips from the previous $SET-voice-mp3.tar that this encode does not make"
+          fi
           tar -cf "$RUNNER_TEMP/$SET-voice-mp3.tar" manifest.json ./*.mp3
           gh release upload "$TAG" "$RUNNER_TEMP/$SET-voice-mp3.tar" "$RUNNER_TEMP/$R" --clobber
