@@ -1,0 +1,119 @@
+name: Probe (temporary) - Module 15 k3s + Longhorn bundle, offline lab and class-VM footprint
+# Throwaway probe for Advanced Starter Module 15 (branch probe/m15-20261218, never merged; deleted when done).
+# bundle: builds the pinned Kubernetes bundle (k3s, helm, Longhorn chart, snapshot add-on, images) and runs the kit's
+#         k8s/longhornlab.sh offline on this machine as student.
+# vm:     boots the published class VM (4096 MB, 2 CPUs) with the desktop and Firefox, adds the bundle and runs the lab,
+#         measuring memory, disk and time.
+on:
+  push:
+    branches: [probe/m15-20261218]
+permissions:
+  contents: read
+env:
+  COURSE_REF: adv/m15-20261218
+  COURSE_REPO: jrock9000/pmity-starter-courses
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - name: The course branch (kit under test)
+        env:
+          DEPLOY_KEY: ${{ secrets.STARTER_COURSES_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          k="$RUNNER_TEMP/course-key"; (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$k")
+          ssh-keyscan -t ed25519 github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $k -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --quiet --depth 1 --branch "$COURSE_REF" "git@github.com:${COURSE_REPO}.git" "$RUNNER_TEMP/course"
+          rm -f "$k"; git -C "$RUNNER_TEMP/course" log --oneline -1
+      - name: Build the bundle
+        run: bash probe/m15-bundle.sh "$RUNNER_TEMP/b" 2>&1
+      - name: This machine as the class VM (host pmity-lab, student, kit, open-iscsi, bundle in /opt/pmity-k8s)
+        run: |
+          set -euo pipefail
+          sudo hostnamectl set-hostname pmity-lab
+          echo '127.0.1.1 pmity-lab' | sudo tee -a /etc/hosts >/dev/null
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -q open-iscsi nfs-common
+          if getent passwd 1000 >/dev/null && [ "$(getent passwd 1000 | cut -d: -f1)" != student ]; then
+            sudo usermod -u 2000 "$(getent passwd 1000 | cut -d: -f1)" || true
+          fi
+          id student 2>/dev/null || sudo useradd -m -s /bin/bash -u 1000 student
+          echo 'student ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/student >/dev/null
+          sudo cp -r "$RUNNER_TEMP/course/kit/pmity-starter-00-meetup" /home/student/
+          sudo chown -R student:student /home/student/pmity-starter-00-meetup
+          sudo tar -xf "$RUNNER_TEMP/b/pmity-k8s-bundle.tar" -C /opt
+          sudo install -m 755 /opt/pmity-k8s/helm /usr/local/bin/helm && sudo rm /opt/pmity-k8s/helm
+          free -m; df -h /
+      - name: Offline lab run (k8s/longhornlab.sh and the planned examples)
+        run: |
+          sudo bash -c 'timeout -k 10 3000 bash probe/m15-runner.sh > /tmp/m15-runner.txt 2>&1; echo "probe exit $?" >> /tmp/m15-runner.txt' &
+          P=$!
+          sleep 1; tail -n +1 -f --pid=$P /tmp/m15-runner.txt
+      - name: Keep the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pmity-k8s-bundle
+          path: |
+            ${{ runner.temp }}/b/pmity-k8s-bundle.tar
+            ${{ runner.temp }}/b/pmity-k8s-bundle.tar.sha256
+          compression-level: 0
+          retention-days: 7
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m15-runner-log
+          path: /tmp/m15-runner.txt
+          retention-days: 7
+
+  vm:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room, QEMU and KVM
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q qemu-system-x86 qemu-utils sshpass socat python3-pil
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm; df -h /
+      - name: The course branch
+        env:
+          DEPLOY_KEY: ${{ secrets.STARTER_COURSES_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          k="$RUNNER_TEMP/course-key"; (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$k")
+          ssh-keyscan -t ed25519 github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $k -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --quiet --depth 1 --branch "$COURSE_REF" "git@github.com:${COURSE_REPO}.git" "$RUNNER_TEMP/course"
+          rm -f "$k"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pmity-k8s-bundle
+          path: ${{ runner.temp }}/b
+      - name: Class VM run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/w"
+          bash -c "timeout -k 10 6000 bash probe/m15-vm.sh $RUNNER_TEMP/w $RUNNER_TEMP/b/pmity-k8s-bundle.tar $RUNNER_TEMP/course > $RUNNER_TEMP/w/m15-vm.txt 2>&1; echo \"probe exit \$?\" >> $RUNNER_TEMP/w/m15-vm.txt" &
+          P=$!
+          sleep 1; tail -n +1 -f --pid=$P "$RUNNER_TEMP/w/m15-vm.txt"
+      - name: Keep
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m15-vm
+          path: |
+            ${{ runner.temp }}/w/m15-vm.txt
+            ${{ runner.temp }}/w/shots/
+            ${{ runner.temp }}/w/vm/serial.log
+          retention-days: 7
