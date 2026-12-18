@@ -1,0 +1,49 @@
+name: Probe (temporary) - Module 15 recorded run on a real three-node cluster
+# Throwaway probe for Advanced Starter Module 15 (branch probe/m15-20261218, never merged; deleted when done).
+# Three Ubuntu 24.04 VMs on this machine (QEMU/KVM), k3s and Longhorn from the bundle the probe-m15 run built
+# (artifact pmity-k8s-bundle of the run named in probe/bundle-run.txt), Longhorn's default 3 replicas, a drain and a
+# hard power-off of host3, then the rebuild. Its log is the recorded run the module's example quotes.
+on:
+  push:
+    branches: [probe/m15-20261218]
+    paths: [probe/m15-three.sh, probe/bundle-run.txt]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  three:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: QEMU, KVM, cloud-init tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q qemu-system-x86 qemu-utils sshpass cloud-image-utils
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm; nproc; free -m
+          echo "BUNDLE_RUN=$(cat probe/bundle-run.txt)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pmity-k8s-bundle
+          path: ${{ runner.temp }}/b
+          run-id: ${{ env.BUNDLE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Three nodes, Longhorn, failure and rebuild
+        run: |
+          sha256sum -c --quiet <(sed "s#pmity-k8s-bundle.tar#$RUNNER_TEMP/b/pmity-k8s-bundle.tar#" "$RUNNER_TEMP/b/pmity-k8s-bundle.tar.sha256")
+          bash -c "timeout -k 10 4800 bash probe/m15-three.sh $RUNNER_TEMP/w $RUNNER_TEMP/b/pmity-k8s-bundle.tar > $RUNNER_TEMP/m15-three.txt 2>&1; echo \"probe exit \$?\" >> $RUNNER_TEMP/m15-three.txt" &
+          P=$!
+          sleep 1; tail -n +1 -f --pid=$P "$RUNNER_TEMP/m15-three.txt"
+      - name: Keep
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m15-three
+          path: |
+            ${{ runner.temp }}/m15-three.txt
+            ${{ runner.temp }}/w/serial*.log
+          retention-days: 7

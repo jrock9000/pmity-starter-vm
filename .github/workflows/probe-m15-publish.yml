@@ -1,0 +1,50 @@
+name: Probe (temporary) - publish the Module 15 Kubernetes bundle as a prerelease
+# Publishes the bundle the probe-m15 run named in probe/bundle-run.txt built (artifact pmity-k8s-bundle) as an asset of the
+# prerelease named in probe/bundle-tag.txt, never "latest": ova/build-ova.sh, kit/pmity-update.sh and kit/pmity-setup.sh of
+# pmity-starter-courses download it by that pinned URL and check its SHA-256. Throwaway workflow on the probe branch; the
+# release stays when the branch is deleted.
+on:
+  push:
+    branches: [probe/m15-20261218]
+    paths: [probe/bundle-tag.txt]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which run, which tag
+        run: |
+          echo "BUNDLE_RUN=$(cat probe/bundle-run.txt)" >> "$GITHUB_ENV"
+          echo "TAG=$(cat probe/bundle-tag.txt)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pmity-k8s-bundle
+          path: ${{ runner.temp }}/b
+          run-id: ${{ env.BUNDLE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/b"
+          sha256sum -c pmity-k8s-bundle.tar.sha256
+          tar -xOf pmity-k8s-bundle.tar pmity-k8s/VERSIONS > VERSIONS.txt
+          ls -l
+          {
+            echo "The Kubernetes files for Advanced Starter Module 15 (distributed block storage with Longhorn), unpacked"
+            echo "in /opt/pmity-k8s on the class VM by ova/build-ova.sh, kit/pmity-update.sh and kit/pmity-setup.sh."
+            echo "Built by run $BUNDLE_RUN. SHA-256 of pmity-k8s-bundle.tar: $(cut -d' ' -f1 pmity-k8s-bundle.tar.sha256)"
+            echo
+            echo '```'
+            cat VERSIONS.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Kubernetes bundle for Module 15 ($TAG)" --notes-file notes.md \
+            pmity-k8s-bundle.tar pmity-k8s-bundle.tar.sha256 VERSIONS.txt
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json url,assets -q '.url, (.assets[] | .name + " " + (.size|tostring))'
