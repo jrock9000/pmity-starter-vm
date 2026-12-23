@@ -248,6 +248,88 @@ jobs:
           [ $bad = 0 ] || { echo "::error::adv-setup did not finish on every module"; exit 1; }
           [ "$rc" = 0 ] || { echo "::error::course/lgs/check.py --course adv --vm failed (see adv-check-vm.log)"; exit 1; }
 
+      - name: Five-node lab from this image (five copies name themselves; Kubernetes across the five)
+        # The same image, booted five times the way PMITY_NODES=5 sets it up in VirtualBox: each copy gets the system
+        # serial pmity-node:<name> and a second card on one shared network (a bridge here, pmity-intranet there), in the
+        # same PCI slot (8: enp0s8). Checks: node name, 172.16.10.11-15 on enp0s8, the only default route on the NAT card,
+        # desktop on mars only, own machine ID, every node reachable from mars by name; then K3s (server on mercury,
+        # agents on the other four, over enp0s8) and all five nodes Ready. Copies on top of the image; the .ova is only read.
+        run: |
+          set -euo pipefail
+          cd "$W/course"
+          V="$W/five"; mkdir -p "$V"; L="$W/five-node.log"; : > "$L"
+          log() { echo "$*" | tee -a "$L"; }
+          sudo tar -xf ova/out/pmity-lab.ova -C "$V" --wildcards '*.vmdk'
+          sudo qemu-img convert -O qcow2 "$V"/*.vmdk "$V/base.qcow2"; sudo rm -f "$V"/*.vmdk; sudo chown "$(id -u)" "$V/base.qcow2"
+          acc=tcg; [ -w /dev/kvm ] && acc=kvm
+          sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
+          NODES="mercury venus earth mars jupiter"
+          i=0
+          for n in $NODES; do
+            i=$((i + 1))
+            qemu-img create -q -f qcow2 -b "$V/base.qcow2" -F qcow2 "$V/$n.qcow2"
+            sudo ip tuntap add "tap-$n" mode tap user "$USER" && sudo ip link set "tap-$n" master pmity-br up
+            mem=1536; [ "$n" = mars ] && mem=2560
+            qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp 1 -accel $acc -display none \
+              -serial "file:$V/$n.serial" -smbios "type=1,serial=pmity-node:$n" \
+              -drive "file=$V/$n.qcow2,if=none,id=d0" -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
+              -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03 \
+              -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08 \
+              -vga std -pidfile "$V/$n.pid" -daemonize
+          done
+          port() { i=0; for n in $NODES; do i=$((i + 1)); [ "$n" = "$1" ] && echo "1230$i"; done; }
+          on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 student@127.0.0.1 "$@"; }
+          stop() { for n in $NODES; do [ -f "$V/$n.pid" ] && kill "$(cat "$V/$n.pid")" 2>/dev/null || true; done; }
+          trap stop EXIT
+          for n in $NODES; do
+            for t in $(seq 1 90); do on "$n" true 2>/dev/null && break; sleep 10; done
+            on "$n" true || { log "FAIL $n: no SSH after 15 minutes"; tail -40 "$V/$n.serial"; exit 1; }
+          done
+          sleep 30   # mercury, venus, earth and jupiter leave the desktop on their first boot
+          bad=0
+          a=10; ids=""
+          for n in $NODES; do
+            a=$((a + 1))
+            h=$(on "$n" hostname); ip4=$(on "$n" "ip -4 -o addr show enp0s8" || true); dr=$(on "$n" "ip route show default")
+            tgt=$(on "$n" "systemctl get-default"); dm=$(on "$n" "systemctl is-active display-manager || true"); id=$(on "$n" "cat /etc/machine-id")
+            log "== $n: hostname=$h enp0s8=[$(echo "$ip4" | awk '{print $4}')] default=[$dr] target=$tgt desktop=$dm"
+            [ "$h" = "$n" ] || { log "FAIL $n: hostname is $h"; bad=1; }
+            echo "$ip4" | grep -q "inet 172.16.10.$a/24" || { log "FAIL $n: enp0s8 is not 172.16.10.$a/24"; bad=1; }
+            echo "$dr" | grep -q enp0s8 && { log "FAIL $n: default route on enp0s8"; bad=1; }
+            if [ "$n" = mars ]; then
+              [ "$tgt" = graphical.target ] && [ "$dm" = active ] || { log "FAIL mars: desktop not running"; bad=1; }
+            else
+              [ "$tgt" = multi-user.target ] && [ "$dm" != active ] || { log "FAIL $n: desktop still running"; bad=1; }
+            fi
+            case " $ids " in *" $id "*) log "FAIL $n: machine ID shared with another node"; bad=1 ;; esac
+            ids="$ids $id"
+          done
+          for n in mercury venus earth jupiter; do
+            on mars "timeout 5 bash -c '</dev/tcp/$n/22'" && log "mars -> $n:22 ok" || { log "FAIL mars cannot reach $n:22 by name"; bad=1; }
+          done
+          [ $bad = 0 ] || { log "five-node checks failed"; exit 1; }
+          log "== K3s: server on mercury, agents on venus, earth, mars, jupiter (over enp0s8)"
+          on mercury "echo pmity | sudo -S -p '' sh -c 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1
+          tok=$(on mercury "echo pmity | sudo -S -p '' cat /var/lib/rancher/k3s/server/node-token")
+          a=11
+          for n in venus earth mars jupiter; do
+            a=$((a + 1))
+            on "$n" "echo pmity | sudo -S -p '' sh -c 'curl -sfL https://get.k3s.io | K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh -'" >> "$L" 2>&1 &
+          done
+          wait
+          ok=0
+          for t in $(seq 1 60); do
+            ready=$( (on mercury "k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
+            [ "$ready" = 5 ] && { ok=1; break; }
+            sleep 10
+          done
+          on mercury "k3s kubectl get nodes -o wide" | tee -a "$L"
+          [ $ok = 1 ] || { log "FAIL: $ready of 5 nodes Ready after 10 minutes"; exit 1; }
+          log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
+          stop; trap - EXIT
+          for n in $NODES; do sudo ip link del "tap-$n" || true; done; sudo ip link del pmity-br || true
+          rm -rf "$V"
+
       - name: Keep the lab report
         if: always()
         uses: actions/upload-artifact@v4
@@ -258,6 +340,7 @@ jobs:
             ${{ env.W }}/labtest-vm.log
             ${{ env.W }}/lgs-check-vm.log
             ${{ env.W }}/adv-check-vm.log
+            ${{ env.W }}/five-node.log
           if-no-files-found: ignore
 
       - name: Pieces, checksum and assemble scripts
