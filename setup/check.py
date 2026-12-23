@@ -14,6 +14,12 @@ Cases, for each launcher:
   noscript   assemble script unreachable and not in the folder: exit 1, says to check the internet
   broken     a piece missing on the server: exit 1, no import, says to run again
   applemac   (.sh) uname says Darwin arm64: exit 0, nothing downloaded, no folder made, points to Path 2
+  five-small PMITY_NODES=5 on a 16 GB computer: exit 1, no import, says 32 GB and the cloud nodes
+  five       PMITY_NODES=5 on a 32 GB computer: exit 0, five imports named mercury..jupiter with their memory, each on
+             the internal network pmity-intranet and stamped pmity-node:<name>; mars keeps the class VM's ports,
+             the others get their own SSH port
+  five-again run again: exit 0, no second import
+  five-bad   PMITY_NODES=3: exit 1, nothing imported
 The .bat is also checked for its cmd part: CRLF line ends, the PowerShell hand-off, pause, exit /b.
 """
 import functools
@@ -60,11 +66,19 @@ def serve(root):
 
 
 FAKE_VBM = r"""#!/usr/bin/env bash
-# stand-in VBoxManage: "list vms" prints the VMs recorded in $FAKE_VBOX_STATE; "import FILE" records pmity-lab
+# stand-in VBoxManage: "list vms" prints the VMs recorded in $FAKE_VBOX_STATE; "import FILE [--vmname N ...]" records
+# pmity-lab or N; "list hostinfo" reports $FAKE_MEM MB; modifyvm, setextradata and unregistervm are logged
+log="$FAKE_VBOX_STATE.log"
 case "$1" in
-  list) [ -f "$FAKE_VBOX_STATE" ] && cat "$FAKE_VBOX_STATE"; exit 0 ;;
-  import) echo "import $2" >> "$FAKE_VBOX_STATE.log"; [ -f "$2" ] || exit 1
-          echo '"pmity-lab" {0b6c7a1e-0000-4000-8000-000000000001}' >> "$FAKE_VBOX_STATE"; exit 0 ;;
+  list) case "$2" in
+          hostinfo) echo "Host Information:"; echo "Memory size: ${FAKE_MEM:-16000}MByte"; exit 0 ;;
+          *) [ -f "$FAKE_VBOX_STATE" ] && cat "$FAKE_VBOX_STATE"; exit 0 ;;
+        esac ;;
+  import) echo "$*" >> "$log"; [ -f "$2" ] || exit 1
+          name=pmity-lab; prev=""; for a in "$@"; do [ "$prev" = --vmname ] && name=$a; prev=$a; done
+          echo "\"$name\" {0b6c7a1e-0000-4000-8000-000000000001}" >> "$FAKE_VBOX_STATE"; exit 0 ;;
+  modifyvm|setextradata|unregistervm) echo "$*" >> "$log"
+          [ "$1 $3 $4" = "modifyvm --natpf1 delete" ] && echo "no such rule" >&2; exit 0 ;;
 esac
 exit 2
 """
@@ -120,9 +134,13 @@ def main(course):
         folder = os.path.join(home, "pmity-vm")
         state = os.path.join(work, f"vbox-{kind}")
 
-        def run(path_extra=None, src=f"{url}/{asm}", vbox=True):
-            env = {k: v for k, v in os.environ.items() if k not in ("PMITY_VM_BASE_URL",)}
+        def run(path_extra=None, src=f"{url}/{asm}", vbox=True, nodes=None, mem=None):
+            env = {k: v for k, v in os.environ.items() if k not in ("PMITY_VM_BASE_URL", "PMITY_NODES", "FAKE_MEM")}
             env.update(HOME=home, PMITY_ASSEMBLE_URL=src, PMITY_SELF=bat, FAKE_VBOX_STATE=state)
+            if nodes:
+                env["PMITY_NODES"] = nodes
+            if mem:
+                env["FAKE_MEM"] = str(mem)
             # a PATH without any real VBoxManage; the stand-in only when vbox
             base = "/usr/bin:/bin"
             env["PATH"] = ":".join(p for p in [path_extra, tools if vbox else None, base] if p)
@@ -170,6 +188,35 @@ def main(course):
             rc, out = run(path_extra=arm)
             check(rc == 0 and not os.path.exists(folder) and "Apple processor" in out and "Path 2" in out,
                   f"sh applemac: exit {rc}, no folder made, points to Path 2")
+
+        # the five-node lab: the same image imported five times
+        for f in (state, state + ".log"):
+            if os.path.exists(f):
+                os.remove(f)
+        rc, out = run(nodes="5", mem=16000)
+        check(rc == 1 and imports() == 0 and "32 GB" in out and "cloud nodes" in out,
+              f"{kind} five-small: exit {rc}, imports={imports()}, says 32 GB and the cloud nodes")
+        rc, out = run(nodes="5", mem=32012)
+        log = open(state + ".log").read() if os.path.exists(state + ".log") else ""
+        nodes = [("mercury", 4096, 2211), ("venus", 4096, 2212), ("earth", 4096, 2213), ("mars", 6144, None), ("jupiter", 5120, 2215)]
+        good = rc == 0 and imports() == 5 and "Five VMs are in VirtualBox" in out
+        for n, m, port in nodes:
+            good &= f"--vmname {n} --memory {m} --cpus 2" in log
+            good &= f"modifyvm {n} --nic2 intnet --intnet2 pmity-intranet --nictype2 82540EM" in log
+            good &= f"setextradata {n} VBoxInternal/Devices/pcbios/0/Config/DmiSystemSerial pmity-node:{n}" in log
+            if port:
+                good &= f"modifyvm {n} --natpf1 ssh,tcp,127.0.0.1,{port},,22" in log and f"modifyvm {n} --natpf1 delete ssh" in log
+            else:
+                good &= f"modifyvm {n} --natpf1" not in log
+        good &= "unregistervm" not in log
+        check(good, f"{kind} five: exit {rc}, imports={imports()}, five named nodes with memory, network, stamp and ports")
+        if not good:
+            print(out); print(log)
+        rc, out = run(nodes="5", mem=32012)
+        check(rc == 0 and imports() == 5 and out.count("left as it is") == 5,
+              f"{kind} five-again: exit {rc}, imports={imports()}, no second import")
+        rc, out = run(nodes="3", mem=32012)
+        check(rc == 1 and imports() == 5 and "PMITY_NODES is 3" in out, f"{kind} five-bad: exit {rc}, nothing imported")
 
     srv.shutdown()
     shutil.rmtree(work)
