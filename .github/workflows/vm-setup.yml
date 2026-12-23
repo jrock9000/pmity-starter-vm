@@ -129,7 +129,8 @@ jobs:
             echo "== $n"; echo "$i" | grep -E '^(memory|cpus|nic1|nic2|intnet2|nictype2|Forwarding)'; echo "$s"
             echo "$i" | grep -qx "memory=$m" || { echo "  memory is not $m"; bad=1; }
             echo "$i" | grep -qx 'nic2="intnet"' && echo "$i" | grep -qx 'intnet2="pmity-intranet"' || { echo "  nic2 not on pmity-intranet"; bad=1; }
-            [ "$s" = "Value: pmity-node:$n" ] || { echo "  serial stamp wrong"; bad=1; }
+            # this machine's VirtualBox has no kernel driver and adds a warning to its output; the value line is what counts
+            echo "$s" | grep -qx "Value: pmity-node:$n" || { echo "  serial stamp wrong"; bad=1; }
             if [ "$port" = - ]; then
               echo "$i" | grep -q '127.0.0.1,2222,,22' || { echo "  mars lost the class VM's SSH port"; bad=1; }
             else
