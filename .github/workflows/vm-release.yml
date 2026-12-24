@@ -248,32 +248,57 @@ jobs:
           k3sdump() { for n in $NODES; do u=k3s-agent; [ "$n" = mercury ] && u=k3s
             log "---- $n: $u"
             sv "$n" "systemctl status $u --no-pager -l 2>&1 | head -15; journalctl -u $u -n 60 --no-pager 2>&1" >> "$L" 2>&1 || true
-            on "$n" "free -m; uptime" >> "$L" 2>&1 || true
-          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true; { echo "runner:"; free -m; uptime; } >> "$L" 2>&1; }
+            on "$n" "free -m; uptime; top -bn1 -o %CPU | sed -n 7,16p" >> "$L" 2>&1 || true
+          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true
+          { echo "runner:"; free -m; uptime; top -bn1 -o %CPU | sed -n 7,16p; } >> "$L" 2>&1; }
           sv() { on "$1" "echo pmity | sudo -S -p '' sh -c '$2'"; }
-          timeout 900 bash -c "$(declare -f port on sv); NODES='$NODES'; sv mercury 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1 \
+          # Run 51606139941 (memory fixed: 4.4 GB merged, mercury 2.2 GB free) failed on CPU instead: mercury at load 8.7 on
+          # 2 vCPUs, its API timing out, agents waiting minutes for certificates; 2 of 5 Ready in 15 minutes, earth a
+          # minute later. What took the CPU, and what changed:
+          # - each VM downloaded the 70 MB k3s binary through QEMU's user-mode network: the runner downloads and checks it
+          #   once and copies it in (the course installs K3s from a kit bundle too, not from the internet);
+          # - four agents joining at once: they join one at a time, each Ready before the next starts;
+          # - add-ons the lab does not test (traefik, servicelb's pod on every node, metrics-server) are left out;
+          # - KSM had merged what it could within 15 minutes but kept scanning at full rate: it slows down here.
+          echo 100 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
+          K=$W/k3s-dl; mkdir -p "$K"
+          KV=$(curl -s -o /dev/null -w '%{redirect_url}' https://update.k3s.io/v1-release/channels/stable); KV=${KV##*/}
+          [ -n "$KV" ] || { log "FAIL: could not find the current stable K3s version"; exit 1; }
+          curl -sfL https://get.k3s.io -o "$K/install.sh"
+          curl -sfL "https://github.com/k3s-io/k3s/releases/download/${KV/+/%2B}/k3s" -o "$K/k3s"
+          curl -sfL "https://github.com/k3s-io/k3s/releases/download/${KV/+/%2B}/sha256sum-amd64.txt" -o "$K/sums"
+          ( cd "$K" && grep ' k3s$' sums | sha256sum -c --quiet ) || { log "FAIL: the K3s $KV download does not match its checksum"; exit 1; }
+          log "K3s $KV downloaded once on the runner, checksum ok"
+          push() { p=$(port "$1"); sshpass -p pmity scp -q -P "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$K/k3s" "$K/install.sh" student@127.0.0.1:/tmp/ \
+                   && sv "$1" "install -m 755 /tmp/k3s /usr/local/bin/k3s"; }
+          push mercury || { log "FAIL: could not copy K3s into mercury"; exit 1; }
+          timeout 900 bash -c "$(declare -f port on sv); NODES='$NODES'; sv mercury 'INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644 --disable traefik,servicelb,metrics-server\" sh /tmp/install.sh'" >> "$L" 2>&1 \
             || { log "FAIL: K3s server install on mercury did not finish in 15 minutes"; k3sdump; exit 1; }
           tok=$(sv mercury "cat /var/lib/rancher/k3s/server/node-token")
           [ -n "$tok" ] || { log "FAIL: no join token on mercury"; k3sdump; exit 1; }
+          nready() { (on mercury "timeout 20 k3s kubectl get node $1 --no-headers 2>/dev/null" || true) | awk '{print $2}'; }
+          for t in $(seq 1 60); do [ "$(nready mercury)" = Ready ] && break; sleep 10; done
+          [ "$(nready mercury)" = Ready ] || { log "FAIL: mercury not Ready 10 minutes after the K3s server started"; k3sdump; exit 1; }
+          log "mercury Ready (K3s server)"
           a=11
           for n in venus earth mars jupiter; do
             a=$((a + 1))
             pong=""; for t in $(seq 1 12); do pong=$(on "$n" "curl -sk -m 10 https://172.16.10.11:6443/ping" || true); [ "$pong" = pong ] && break; sleep 5; done
             log "$n -> mercury:6443 /ping: [$pong] (try $t)"
             [ "$pong" = pong ] || { log "FAIL: $n cannot reach the K3s server at 172.16.10.11:6443 in 3 minutes"; k3sdump; exit 1; }
-            timeout 600 bash -c "$(declare -f port on sv); NODES='$NODES'; sv $n 'curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_START=true K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh -'" >> "$L" 2>&1 \
+            push "$n" || { log "FAIL: could not copy K3s into $n"; exit 1; }
+            timeout 600 bash -c "$(declare -f port on sv); NODES='$NODES'; sv $n 'INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh /tmp/install.sh'" >> "$L" 2>&1 \
               || { log "FAIL: K3s agent install on $n did not finish in 10 minutes"; k3sdump; exit 1; }
             sv "$n" "systemctl start --no-block k3s-agent"
-          done
-          ok=0
-          for t in $(seq 1 90); do
-            ready=$( (on mercury "timeout 20 k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
-            [ "$ready" = 5 ] && { ok=1; break; }
-            sleep 10
+            t0=$SECONDS; for t in $(seq 1 60); do [ "$(nready "$n")" = Ready ] && break; sleep 10; done
+            [ "$(nready "$n")" = Ready ] || { on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
+              log "FAIL: $n not Ready 10 minutes after its K3s agent started"; k3sdump; exit 1; }
+            log "$n Ready ($((SECONDS - t0)) s after its agent started)"
           done
           on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
-          on mercury "free -m" 2>&1 | tee -a "$L" || true
-          [ $ok = 1 ] || { log "FAIL: $ready of 5 nodes Ready after 15 minutes"; k3sdump; exit 1; }
+          on mercury "free -m; uptime" 2>&1 | tee -a "$L" || true
+          ready=$( (on mercury "timeout 20 k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
+          [ "$ready" = 5 ] || { log "FAIL: $ready of 5 nodes Ready at the end"; k3sdump; exit 1; }
           log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
           stop; trap - EXIT
           for n in $NODES; do sudo ip link del "tap-$n" || true; done; sudo ip link del pmity-br || true
