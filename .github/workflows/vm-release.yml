@@ -304,9 +304,20 @@ jobs:
             case " $ids " in *" $id "*) log "FAIL $n: machine ID shared with another node"; bad=1 ;; esac
             ids="$ids $id"
           done
-          for n in mercury venus earth jupiter; do
-            on mars "timeout 5 bash -c '</dev/tcp/$n/22'" && log "mars -> $n:22 ok" || { log "FAIL mars cannot reach $n:22 by name"; bad=1; }
-          done
+          reach() { r=0; for n in mercury venus earth jupiter; do
+            on mars "timeout 5 bash -c '</dev/tcp/$n/22'" && log "mars -> $n:22 ok" || { log "mars cannot reach $n:22 by name"; r=1; }
+          done; return $r; }
+          if ! reach; then
+            # Evidence first: this runner's Docker sets the FORWARD policy to DROP and passes bridged frames through
+            # iptables (bridge-nf-call-iptables), which a laptop's VirtualBox internal network never does.
+            log "-- host: $(sysctl -n net.bridge.bridge-nf-call-iptables 2>&1 | sed 's/^/bridge-nf-call-iptables=/')"
+            sudo iptables -S FORWARD 2>&1 | head -3 | tee -a "$L"
+            sudo iptables -L FORWARD -v -n 2>&1 | head -2 | tee -a "$L"
+            on mars "getent hosts mercury; ip neigh show dev enp0s8; ping -c1 -W2 172.16.10.11 | tail -2" 2>&1 | tee -a "$L" || true
+            log "-- letting frames between the five cards through this host's bridge, then checking again"
+            sudo iptables -I FORWARD -i pmity-br -o pmity-br -j ACCEPT
+            reach || { log "FAIL mars still cannot reach the nodes with the host bridge open"; bad=1; }
+          fi
           [ $bad = 0 ] || { log "five-node checks failed"; exit 1; }
           log "== K3s: server on mercury, agents on venus, earth, mars, jupiter (over enp0s8)"
           on mercury "echo pmity | sudo -S -p '' sh -c 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1
