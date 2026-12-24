@@ -100,6 +100,55 @@ jobs:
       - name: Run it again (no download, no second import)
         run: bash -c "$(cat setup/pmity-vm.sh)" | tee /dev/stderr | grep -qE 'left as it is|not installed yet'
 
+  linux-five:
+    name: Linux, five-node lab, real VirtualBox import of the five nodes
+    needs: fake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VirtualBox; machine folder on the large disk
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q virtualbox || true
+          VBoxManage --version
+          sudo mkdir -p /mnt/vms /mnt/pmity-vm && sudo chown "$USER" /mnt/vms /mnt/pmity-vm
+          VBoxManage setproperty machinefolder /mnt/vms
+          df -h / /mnt
+      - name: The five-node line (this machine has 16 GB, so the 32 GB floor is lowered for the test only)
+        run: PMITY_VM_DIR=/mnt/pmity-vm PMITY_NODES=5 PMITY_MIN_MEMORY_MB=1000 bash -c "$(cat setup/pmity-vm.sh)"
+      - name: Each node as VirtualBox has it
+        run: |
+          set -euo pipefail
+          bad=0; macs=""
+          for spec in mercury:4096:2211 venus:4096:2212 earth:4096:2213 mars:6144:- jupiter:5120:2215; do
+            n=${spec%%:*}; rest=${spec#*:}; m=${rest%%:*}; port=${rest#*:}
+            i=$(VBoxManage showvminfo "$n" --machinereadable)
+            s=$(VBoxManage getextradata "$n" VBoxInternal/Devices/pcbios/0/Config/DmiSystemSerial)
+            echo "== $n"; echo "$i" | grep -E '^(memory|cpus|nic1|nic2|intnet2|nictype2|Forwarding)'; echo "$s"
+            echo "$i" | grep -qx "memory=$m" || { echo "  memory is not $m"; bad=1; }
+            # five identical MAC addresses on one network break ARP between the nodes: every card needs its own
+            for mac in $(echo "$i" | sed -n 's/^macaddress[12]="\(.*\)"$/\1/p'); do
+              echo "  mac $mac"
+              case " $macs " in *" $mac "*) echo "  MAC $mac also on another card"; bad=1 ;; esac
+              macs="$macs $mac"
+            done
+            [ "$(echo "$i" | grep -c '^macaddress[12]=')" = 2 ] || { echo "  expected a MAC on nic1 and nic2"; bad=1; }
+            echo "$i" | grep -qx 'nic2="intnet"' && echo "$i" | grep -qx 'intnet2="pmity-intranet"' || { echo "  nic2 not on pmity-intranet"; bad=1; }
+            # this machine's VirtualBox has no kernel driver and adds a warning to its output; the value line is what counts
+            echo "$s" | grep -qx "Value: pmity-node:$n" || { echo "  serial stamp wrong"; bad=1; }
+            if [ "$port" = - ]; then
+              echo "$i" | grep -q '127.0.0.1,2222,,22' || { echo "  mars lost the class VM's SSH port"; bad=1; }
+            else
+              echo "$i" | grep -q "127.0.0.1,$port,,22" || { echo "  no SSH port $port"; bad=1; }
+              [ "$(echo "$i" | grep -c '^Forwarding')" = 1 ] || { echo "  other ports still forwarded"; bad=1; }
+            fi
+          done
+          [ $bad = 0 ]
+      - name: Run it again (no second import)
+        run: PMITY_VM_DIR=/mnt/pmity-vm PMITY_NODES=5 PMITY_MIN_MEMORY_MB=1000 bash -c "$(cat setup/pmity-vm.sh)" | tee /dev/stderr | grep -c 'left as it is' | grep -qx 5
+
   mac-intel:
     name: Intel Mac, real download
     needs: fake
@@ -133,7 +182,7 @@ jobs:
 
   publish:
     name: Publish in the release vm-setup (never marked latest)
-    needs: [windows, linux, mac-intel, mac-apple]
+    needs: [windows, linux, linux-five, mac-intel, mac-apple]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

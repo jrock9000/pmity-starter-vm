@@ -152,6 +152,163 @@ jobs:
           sudo ./test-ova.sh 2>&1 | tee "$W/test-ova.log"
           sudo rm -rf test
 
+      - name: Five-node lab from this image (five copies name themselves; Kubernetes across the five)
+        # The same image, booted five times the way PMITY_NODES=5 sets it up in VirtualBox: each copy gets the system
+        # serial pmity-node:<name> and a second card on one shared network (a bridge here, pmity-intranet there), in the
+        # same PCI slot (8: enp0s8). Checks: node name, 172.16.10.11-15 on enp0s8, the only default route on the NAT card,
+        # desktop on mars only, own machine ID, every node reachable from mars by name; then K3s (server on mercury,
+        # agents on the other four, over enp0s8) and all five nodes Ready. Copies on top of the image; the .ova is only read.
+        run: |
+          set -euo pipefail
+          cd "$W/course"
+          V="$W/five"; mkdir -p "$V"; L="$W/five-node.log"; : > "$L"
+          log() { echo "$*" | tee -a "$L"; }
+          sudo tar -xf ova/out/pmity-lab.ova -C "$V" --wildcards '*.vmdk'
+          sudo qemu-img convert -O qcow2 "$V"/*.vmdk "$V/base.qcow2"; sudo rm -f "$V"/*.vmdk; sudo chown "$(id -u)" "$V/base.qcow2"
+          acc=tcg; [ -w /dev/kvm ] && acc=kvm
+          # Every card needs its own MAC address (mac= below). QEMU's default gives the second card of every VM the same
+          # one, and five identical MACs on one bridge break ARP: 2026-12-23 run 51486126575 showed every neighbour FAILED.
+          # VirtualBox gives each imported VM new MACs; vm-setup.yml's linux-five job checks that.
+          # Five VMs on one 16 GB / 4 CPU runner: run 51587846232 (12.8 GB of guests, 10 vCPUs) starved the runner until it
+          # "lost communication". So: KSM merges the five copies' identical pages, a balloon device hands freed guest
+          # memory back, an 8 GB swap file absorbs peaks, QEMU runs at lower priority than the runner, mercury (the K3s
+          # server) gets 2 vCPUs and the others 1; host memory is logged every 30 s into five-node.log.
+          echo 1 | sudo tee /sys/kernel/mm/ksm/run >/dev/null; echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
+          SW=/mnt/five.swap; sudo fallocate -l 8G "$SW" 2>/dev/null || { SW=/five.swap; sudo fallocate -l 8G "$SW"; }
+          sudo chmod 600 "$SW" && sudo mkswap -q "$SW" && sudo swapon "$SW"
+          { echo "runner: $(nproc) CPUs"; free -m; } | tee -a "$L"
+          ( while :; do echo "mem $(date +%T) $(free -m | awk '/^Mem/{print "used="$3" avail="$7} /^Swap/{print "swap="$3}' | tr '\n' ' ') ksm_sharing=$(cat /sys/kernel/mm/ksm/pages_sharing)" >> "$W/five-mem.log"; sleep 30; done ) &
+          MEMLOG=$!
+          sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
+          NODES="mercury venus earth mars jupiter"
+          # ConnectTimeout also bounds the SSH banner: 5 s was too short for a guest busy booting (run 51628765529: mercury
+          # answered inside the wait loop, then a one-shot recheck got "Connection timed out during banner exchange").
+          # return 0 for every node: with set -e, a function whose last test fails (every node but the last) stops the script
+          port() { local j=0 m; for m in $NODES; do j=$((j + 1)); if [ "$m" = "$1" ]; then echo "1230$j"; fi; done; return 0; }
+          on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=20 student@127.0.0.1 "$@"; }
+          stop() { for m in $NODES; do [ -f "$V/$m.pid" ] && kill "$(cat "$V/$m.pid")" 2>/dev/null || true; done
+                   kill "$MEMLOG" 2>/dev/null || true; cat "$W/five-mem.log" >> "$L" 2>/dev/null || true; }
+          trap stop EXIT
+          i=0
+          for n in $NODES; do
+            i=$((i + 1))
+            qemu-img create -q -f qcow2 -b "$V/base.qcow2" -F qcow2 "$V/$n.qcow2"
+            sudo ip tuntap add "tap-$n" mode tap user "$USER" && sudo ip link set "tap-$n" master pmity-br up
+            # Memory: mercury (the K3s server) gets the 4 GB the laptop plan gives it; the others get less than on a laptop
+            # (plan: 4/4/6/5 GB) because this runner has 16 GB for all five. 1.5 GB each was too little: 2026-12-24 run
+            # 51556681066 had mercury's k3s 1.9 GB into swap, its API timing out, and no agent could join.
+            mem=2048; cpu=1; [ "$n" = mercury ] && { mem=4096; cpu=2; }; [ "$n" = mars ] && mem=2560
+            nice -n 10 qemu-system-x86_64 -machine pc,mem-merge=on -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp $cpu -accel $acc -display none \
+              -device virtio-balloon-pci,free-page-reporting=on,addr=0a \
+              -serial "file:$V/$n.serial" -smbios "type=1,serial=pmity-node:$n" \
+              -drive "file=$V/$n.qcow2,if=none,id=d0" -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
+              -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03,mac=52:54:00:00:03:1$i \
+              -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08,mac=52:54:00:00:08:1$i \
+              -vga std -pidfile "$V/$n.pid" -daemonize
+            # One at a time: five first boots at once on 4 CPUs left guests too busy to answer SSH. The next VM starts only
+            # when this one answers; the result is the loop's own, not a one-shot recheck.
+            up=0; t0=$SECONDS
+            for t in $(seq 1 90); do on "$n" true 2>/dev/null && { up=1; break; }; sleep 10; done
+            [ $up = 1 ] || { log "FAIL $n: no SSH after 15 minutes"; tail -40 "$V/$n.serial" | tee -a "$L"; exit 1; }
+            log "$n answers SSH ($((SECONDS - t0)) s after start)"
+          done
+          sleep 30   # mercury, venus, earth and jupiter leave the desktop on their first boot
+          bad=0
+          a=10; ids=""; macs=""
+          for n in $NODES; do
+            a=$((a + 1))
+            h=$(on "$n" hostname); ip4=$(on "$n" "ip -4 -o addr show enp0s8" || true); dr=$(on "$n" "ip route show default")
+            mac=$(on "$n" "cat /sys/class/net/enp0s8/address" || true)
+            case " $macs " in *" $mac "*) log "FAIL $n: enp0s8 MAC $mac shared with another node"; bad=1 ;; esac
+            macs="$macs $mac"
+            tgt=$(on "$n" "systemctl get-default"); dm=$(on "$n" "systemctl is-active display-manager || true"); id=$(on "$n" "cat /etc/machine-id")
+            log "== $n: hostname=$h enp0s8=[$(echo "$ip4" | awk '{print $4}')] default=[$dr] target=$tgt desktop=$dm mac=$mac"
+            [ "$h" = "$n" ] || { log "FAIL $n: hostname is $h"; bad=1; }
+            echo "$ip4" | grep -q "inet 172.16.10.$a/24" || { log "FAIL $n: enp0s8 is not 172.16.10.$a/24"; bad=1; }
+            echo "$dr" | grep -q enp0s8 && { log "FAIL $n: default route on enp0s8"; bad=1; }
+            if [ "$n" = mars ]; then
+              [ "$tgt" = graphical.target ] && [ "$dm" = active ] || { log "FAIL mars: desktop not running"; bad=1; }
+            else
+              [ "$tgt" = multi-user.target ] && [ "$dm" != active ] || { log "FAIL $n: desktop still running"; bad=1; }
+            fi
+            case " $ids " in *" $id "*) log "FAIL $n: machine ID shared with another node"; bad=1 ;; esac
+            ids="$ids $id"
+          done
+          reach() { r=0; for n in mercury venus earth jupiter; do
+            on mars "timeout 5 bash -c '</dev/tcp/$n/22'" && log "mars -> $n:22 ok" || { log "mars cannot reach $n:22 by name"; r=1; }
+          done; return $r; }
+          if ! reach; then
+            # Evidence for the next reader: name lookup, neighbours on enp0s8, one ping, the host bridge's ports.
+            on mars "getent hosts mercury; ip neigh show dev enp0s8; ping -c1 -W2 172.16.10.11 | tail -2" 2>&1 | tee -a "$L" || true
+            bridge link 2>&1 | tee -a "$L" || true
+            log "FAIL mars cannot reach the other nodes"; bad=1
+          fi
+          [ $bad = 0 ] || { log "five-node checks failed"; exit 1; }
+          log "== K3s: server on mercury, agents on venus, earth, mars, jupiter (over enp0s8)"
+          # Nothing here may wait forever: k3s's units have no start timeout, so an agent that cannot join blocks its
+          # installer for good (2026-12-24 run 51536687742 sat 55 minutes at "Starting k3s-agent" with no evidence).
+          # So: every command has a time limit, agents are installed without starting and then started without waiting,
+          # and a failure leaves each node's k3s journal in five-node.log.
+          k3sdump() { for n in $NODES; do u=k3s-agent; [ "$n" = mercury ] && u=k3s
+            log "---- $n: $u"
+            sv "$n" "systemctl status $u --no-pager -l 2>&1 | head -15; journalctl -u $u -n 60 --no-pager 2>&1" >> "$L" 2>&1 || true
+            on "$n" "free -m; uptime; top -bn1 -o %CPU | sed -n 7,16p" >> "$L" 2>&1 || true
+          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true
+          { echo "runner:"; free -m; uptime; top -bn1 -o %CPU | sed -n 7,16p; } >> "$L" 2>&1; }
+          sv() { on "$1" "echo pmity | sudo -S -p '' sh -c '$2'"; }
+          # Run 51606139941 (memory fixed: 4.4 GB merged, mercury 2.2 GB free) failed on CPU instead: mercury at load 8.7 on
+          # 2 vCPUs, its API timing out, agents waiting minutes for certificates; 2 of 5 Ready in 15 minutes, earth a
+          # minute later. What took the CPU, and what changed:
+          # - each VM downloaded the 70 MB k3s binary through QEMU's user-mode network: the runner downloads and checks it
+          #   once and copies it in (the course installs K3s from a kit bundle too, not from the internet);
+          # - four agents joining at once: they join one at a time, each Ready before the next starts;
+          # - add-ons the lab does not test (traefik, servicelb's pod on every node, metrics-server) are left out;
+          # - KSM had merged what it could within 15 minutes but kept scanning at full rate: it slows down here.
+          echo 100 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
+          K=$W/k3s-dl; mkdir -p "$K"
+          KV=$(curl -s -o /dev/null -w '%{redirect_url}' https://update.k3s.io/v1-release/channels/stable); KV=${KV##*/}
+          [ -n "$KV" ] || { log "FAIL: could not find the current stable K3s version"; exit 1; }
+          curl -sfL https://get.k3s.io -o "$K/install.sh"
+          curl -sfL "https://github.com/k3s-io/k3s/releases/download/${KV/+/%2B}/k3s" -o "$K/k3s"
+          curl -sfL "https://github.com/k3s-io/k3s/releases/download/${KV/+/%2B}/sha256sum-amd64.txt" -o "$K/sums"
+          ( cd "$K" && grep ' k3s$' sums | sha256sum -c --quiet ) || { log "FAIL: the K3s $KV download does not match its checksum"; exit 1; }
+          log "K3s $KV downloaded once on the runner, checksum ok"
+          push() { p=$(port "$1"); sshpass -p pmity scp -q -P "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$K/k3s" "$K/install.sh" student@127.0.0.1:/tmp/ \
+                   && sv "$1" "install -m 755 /tmp/k3s /usr/local/bin/k3s"; }
+          push mercury || { log "FAIL: could not copy K3s into mercury"; exit 1; }
+          timeout 900 bash -c "$(declare -f port on sv); NODES='$NODES'; sv mercury 'INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644 --disable traefik,servicelb,metrics-server\" sh /tmp/install.sh'" >> "$L" 2>&1 \
+            || { log "FAIL: K3s server install on mercury did not finish in 15 minutes"; k3sdump; exit 1; }
+          tok=$(sv mercury "cat /var/lib/rancher/k3s/server/node-token")
+          [ -n "$tok" ] || { log "FAIL: no join token on mercury"; k3sdump; exit 1; }
+          nready() { (on mercury "timeout 20 k3s kubectl get node $1 --no-headers 2>/dev/null" || true) | awk '{print $2}'; }
+          for t in $(seq 1 60); do [ "$(nready mercury)" = Ready ] && break; sleep 10; done
+          [ "$(nready mercury)" = Ready ] || { log "FAIL: mercury not Ready 10 minutes after the K3s server started"; k3sdump; exit 1; }
+          log "mercury Ready (K3s server)"
+          a=11
+          for n in venus earth mars jupiter; do
+            a=$((a + 1))
+            pong=""; for t in $(seq 1 12); do pong=$(on "$n" "curl -sk -m 10 https://172.16.10.11:6443/ping" || true); [ "$pong" = pong ] && break; sleep 5; done
+            log "$n -> mercury:6443 /ping: [$pong] (try $t)"
+            [ "$pong" = pong ] || { log "FAIL: $n cannot reach the K3s server at 172.16.10.11:6443 in 3 minutes"; k3sdump; exit 1; }
+            push "$n" || { log "FAIL: could not copy K3s into $n"; exit 1; }
+            timeout 600 bash -c "$(declare -f port on sv); NODES='$NODES'; sv $n 'INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh /tmp/install.sh'" >> "$L" 2>&1 \
+              || { log "FAIL: K3s agent install on $n did not finish in 10 minutes"; k3sdump; exit 1; }
+            sv "$n" "systemctl start --no-block k3s-agent"
+            t0=$SECONDS; for t in $(seq 1 60); do [ "$(nready "$n")" = Ready ] && break; sleep 10; done
+            [ "$(nready "$n")" = Ready ] || { on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
+              log "FAIL: $n not Ready 10 minutes after its K3s agent started"; k3sdump; exit 1; }
+            log "$n Ready ($((SECONDS - t0)) s after its agent started)"
+          done
+          on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
+          on mercury "free -m; uptime" 2>&1 | tee -a "$L" || true
+          ready=$( (on mercury "timeout 20 k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
+          [ "$ready" = 5 ] || { log "FAIL: $ready of 5 nodes Ready at the end"; k3sdump; exit 1; }
+          log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
+          stop; trap - EXIT
+          for n in $NODES; do sudo ip link del "tap-$n" || true; done; sudo ip link del pmity-br || true
+          sudo swapoff "$SW" || true; sudo rm -f "$SW"
+          rm -rf "$V"
+
       - name: Run every lab on the VM (course/checks/labtest_vm.py, cli-notes R10)
         # Boots a copy of the .ova in QEMU (the .ova itself is only read), runs every lab step over SSH as the student, and
         # fails the release on any lab failure. The report is kept as a run artifact and attached to the release.
@@ -258,6 +415,7 @@ jobs:
             ${{ env.W }}/labtest-vm.log
             ${{ env.W }}/lgs-check-vm.log
             ${{ env.W }}/adv-check-vm.log
+            ${{ env.W }}/five-node.log
           if-no-files-found: ignore
 
       - name: Pieces, checksum and assemble scripts
