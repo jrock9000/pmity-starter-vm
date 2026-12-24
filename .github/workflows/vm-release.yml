@@ -169,6 +169,7 @@ jobs:
           # Every card needs its own MAC address (mac= below). QEMU's default gives the second card of every VM the same
           # one, and five identical MACs on one bridge break ARP: 2026-12-23 run 51486126575 showed every neighbour FAILED.
           # VirtualBox gives each imported VM new MACs; vm-setup.yml's linux-five job checks that.
+          { echo "runner: $(nproc) CPUs"; free -m; } | tee -a "$L"
           sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
           NODES="mercury venus earth mars jupiter"
           i=0
@@ -176,8 +177,11 @@ jobs:
             i=$((i + 1))
             qemu-img create -q -f qcow2 -b "$V/base.qcow2" -F qcow2 "$V/$n.qcow2"
             sudo ip tuntap add "tap-$n" mode tap user "$USER" && sudo ip link set "tap-$n" master pmity-br up
-            mem=1536; [ "$n" = mars ] && mem=2560
-            qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp 1 -accel $acc -display none \
+            # Memory: mercury (the K3s server) gets the 4 GB the laptop plan gives it; the others get less than on a laptop
+            # (plan: 4/4/6/5 GB) because this runner has 16 GB for all five. 1.5 GB each was too little: 2026-12-24 run
+            # 51556681066 had mercury's k3s 1.9 GB into swap, its API timing out, and no agent could join.
+            mem=2048; [ "$n" = mercury ] && mem=4096; [ "$n" = mars ] && mem=2560
+            qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp 2 -accel $acc -display none \
               -serial "file:$V/$n.serial" -smbios "type=1,serial=pmity-node:$n" \
               -drive "file=$V/$n.qcow2,if=none,id=d0" -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
               -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03,mac=52:54:00:00:03:1$i \
@@ -233,7 +237,8 @@ jobs:
           k3sdump() { for n in $NODES; do u=k3s-agent; [ "$n" = mercury ] && u=k3s
             log "---- $n: $u"
             sv "$n" "systemctl status $u --no-pager -l 2>&1 | head -15; journalctl -u $u -n 60 --no-pager 2>&1" >> "$L" 2>&1 || true
-          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true; }
+            on "$n" "free -m; uptime" >> "$L" 2>&1 || true
+          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true; { echo "runner:"; free -m; uptime; } >> "$L" 2>&1; }
           sv() { on "$1" "echo pmity | sudo -S -p '' sh -c '$2'"; }
           timeout 900 bash -c "$(declare -f port on sv); NODES='$NODES'; sv mercury 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1 \
             || { log "FAIL: K3s server install on mercury did not finish in 15 minutes"; k3sdump; exit 1; }
@@ -242,8 +247,9 @@ jobs:
           a=11
           for n in venus earth mars jupiter; do
             a=$((a + 1))
-            pong=$(on "$n" "curl -sk -m 10 https://172.16.10.11:6443/ping" || true)
-            log "$n -> mercury:6443 /ping: [$pong]"
+            pong=""; for t in $(seq 1 12); do pong=$(on "$n" "curl -sk -m 10 https://172.16.10.11:6443/ping" || true); [ "$pong" = pong ] && break; sleep 5; done
+            log "$n -> mercury:6443 /ping: [$pong] (try $t)"
+            [ "$pong" = pong ] || { log "FAIL: $n cannot reach the K3s server at 172.16.10.11:6443 in 3 minutes"; k3sdump; exit 1; }
             timeout 600 bash -c "$(declare -f port on sv); NODES='$NODES'; sv $n 'curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_START=true K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh -'" >> "$L" 2>&1 \
               || { log "FAIL: K3s agent install on $n did not finish in 10 minutes"; k3sdump; exit 1; }
             sv "$n" "systemctl start --no-block k3s-agent"
@@ -255,6 +261,7 @@ jobs:
             sleep 10
           done
           on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
+          on mercury "free -m" 2>&1 | tee -a "$L" || true
           [ $ok = 1 ] || { log "FAIL: $ready of 5 nodes Ready after 15 minutes"; k3sdump; exit 1; }
           log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
           stop; trap - EXIT
