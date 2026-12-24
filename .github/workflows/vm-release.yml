@@ -184,7 +184,8 @@ jobs:
               -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08,mac=52:54:00:00:08:1$i \
               -vga std -pidfile "$V/$n.pid" -daemonize
           done
-          port() { i=0; for n in $NODES; do i=$((i + 1)); [ "$n" = "$1" ] && echo "1230$i"; done; }
+          # return 0 for every node: with set -e, a function whose last test fails (every node but the last) stops the script
+          port() { i=0; for n in $NODES; do i=$((i + 1)); if [ "$n" = "$1" ]; then echo "1230$i"; fi; done; return 0; }
           on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 student@127.0.0.1 "$@"; }
           stop() { for n in $NODES; do [ -f "$V/$n.pid" ] && kill "$(cat "$V/$n.pid")" 2>/dev/null || true; done; }
           trap stop EXIT
