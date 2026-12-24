@@ -121,13 +121,20 @@ jobs:
       - name: Each node as VirtualBox has it
         run: |
           set -euo pipefail
-          bad=0
+          bad=0; macs=""
           for spec in mercury:4096:2211 venus:4096:2212 earth:4096:2213 mars:6144:- jupiter:5120:2215; do
             n=${spec%%:*}; rest=${spec#*:}; m=${rest%%:*}; port=${rest#*:}
             i=$(VBoxManage showvminfo "$n" --machinereadable)
             s=$(VBoxManage getextradata "$n" VBoxInternal/Devices/pcbios/0/Config/DmiSystemSerial)
             echo "== $n"; echo "$i" | grep -E '^(memory|cpus|nic1|nic2|intnet2|nictype2|Forwarding)'; echo "$s"
             echo "$i" | grep -qx "memory=$m" || { echo "  memory is not $m"; bad=1; }
+            # five identical MAC addresses on one network break ARP between the nodes: every card needs its own
+            for mac in $(echo "$i" | sed -n 's/^macaddress[12]="\(.*\)"$/\1/p'); do
+              echo "  mac $mac"
+              case " $macs " in *" $mac "*) echo "  MAC $mac also on another card"; bad=1 ;; esac
+              macs="$macs $mac"
+            done
+            [ "$(echo "$i" | grep -c '^macaddress[12]=')" = 2 ] || { echo "  expected a MAC on nic1 and nic2"; bad=1; }
             echo "$i" | grep -qx 'nic2="intnet"' && echo "$i" | grep -qx 'intnet2="pmity-intranet"' || { echo "  nic2 not on pmity-intranet"; bad=1; }
             # this machine's VirtualBox has no kernel driver and adds a warning to its output; the value line is what counts
             echo "$s" | grep -qx "Value: pmity-node:$n" || { echo "  serial stamp wrong"; bad=1; }

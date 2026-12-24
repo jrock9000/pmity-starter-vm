@@ -262,6 +262,9 @@ jobs:
           sudo tar -xf ova/out/pmity-lab.ova -C "$V" --wildcards '*.vmdk'
           sudo qemu-img convert -O qcow2 "$V"/*.vmdk "$V/base.qcow2"; sudo rm -f "$V"/*.vmdk; sudo chown "$(id -u)" "$V/base.qcow2"
           acc=tcg; [ -w /dev/kvm ] && acc=kvm
+          # Every card needs its own MAC address (mac= below). QEMU's default gives the second card of every VM the same
+          # one, and five identical MACs on one bridge break ARP: 2026-12-23 run 51486126575 showed every neighbour FAILED.
+          # VirtualBox gives each imported VM new MACs; vm-setup.yml's linux-five job checks that.
           sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
           NODES="mercury venus earth mars jupiter"
           i=0
@@ -273,8 +276,8 @@ jobs:
             qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp 1 -accel $acc -display none \
               -serial "file:$V/$n.serial" -smbios "type=1,serial=pmity-node:$n" \
               -drive "file=$V/$n.qcow2,if=none,id=d0" -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
-              -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03 \
-              -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08 \
+              -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03,mac=52:54:00:00:03:1$i \
+              -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08,mac=52:54:00:00:08:1$i \
               -vga std -pidfile "$V/$n.pid" -daemonize
           done
           port() { i=0; for n in $NODES; do i=$((i + 1)); [ "$n" = "$1" ] && echo "1230$i"; done; }
@@ -287,12 +290,15 @@ jobs:
           done
           sleep 30   # mercury, venus, earth and jupiter leave the desktop on their first boot
           bad=0
-          a=10; ids=""
+          a=10; ids=""; macs=""
           for n in $NODES; do
             a=$((a + 1))
             h=$(on "$n" hostname); ip4=$(on "$n" "ip -4 -o addr show enp0s8" || true); dr=$(on "$n" "ip route show default")
+            mac=$(on "$n" "cat /sys/class/net/enp0s8/address" || true)
+            case " $macs " in *" $mac "*) log "FAIL $n: enp0s8 MAC $mac shared with another node"; bad=1 ;; esac
+            macs="$macs $mac"
             tgt=$(on "$n" "systemctl get-default"); dm=$(on "$n" "systemctl is-active display-manager || true"); id=$(on "$n" "cat /etc/machine-id")
-            log "== $n: hostname=$h enp0s8=[$(echo "$ip4" | awk '{print $4}')] default=[$dr] target=$tgt desktop=$dm"
+            log "== $n: hostname=$h enp0s8=[$(echo "$ip4" | awk '{print $4}')] default=[$dr] target=$tgt desktop=$dm mac=$mac"
             [ "$h" = "$n" ] || { log "FAIL $n: hostname is $h"; bad=1; }
             echo "$ip4" | grep -q "inet 172.16.10.$a/24" || { log "FAIL $n: enp0s8 is not 172.16.10.$a/24"; bad=1; }
             echo "$dr" | grep -q enp0s8 && { log "FAIL $n: default route on enp0s8"; bad=1; }
@@ -308,15 +314,10 @@ jobs:
             on mars "timeout 5 bash -c '</dev/tcp/$n/22'" && log "mars -> $n:22 ok" || { log "mars cannot reach $n:22 by name"; r=1; }
           done; return $r; }
           if ! reach; then
-            # Evidence first: this runner's Docker sets the FORWARD policy to DROP and passes bridged frames through
-            # iptables (bridge-nf-call-iptables), which a laptop's VirtualBox internal network never does.
-            log "-- host: $(sysctl -n net.bridge.bridge-nf-call-iptables 2>&1 | sed 's/^/bridge-nf-call-iptables=/')"
-            sudo iptables -S FORWARD 2>&1 | head -3 | tee -a "$L"
-            sudo iptables -L FORWARD -v -n 2>&1 | head -2 | tee -a "$L"
+            # Evidence for the next reader: name lookup, neighbours on enp0s8, one ping, the host bridge's ports.
             on mars "getent hosts mercury; ip neigh show dev enp0s8; ping -c1 -W2 172.16.10.11 | tail -2" 2>&1 | tee -a "$L" || true
-            log "-- letting frames between the five cards through this host's bridge, then checking again"
-            sudo iptables -I FORWARD -i pmity-br -o pmity-br -j ACCEPT
-            reach || { log "FAIL mars still cannot reach the nodes with the host bridge open"; bad=1; }
+            bridge link 2>&1 | tee -a "$L" || true
+            log "FAIL mars cannot reach the other nodes"; bad=1
           fi
           [ $bad = 0 ] || { log "five-node checks failed"; exit 1; }
           log "== K3s: server on mercury, agents on venus, earth, mars, jupiter (over enp0s8)"
