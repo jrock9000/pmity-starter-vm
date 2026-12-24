@@ -181,6 +181,14 @@ jobs:
           MEMLOG=$!
           sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
           NODES="mercury venus earth mars jupiter"
+          # ConnectTimeout also bounds the SSH banner: 5 s was too short for a guest busy booting (run 51628765529: mercury
+          # answered inside the wait loop, then a one-shot recheck got "Connection timed out during banner exchange").
+          # return 0 for every node: with set -e, a function whose last test fails (every node but the last) stops the script
+          port() { local j=0 m; for m in $NODES; do j=$((j + 1)); if [ "$m" = "$1" ]; then echo "1230$j"; fi; done; return 0; }
+          on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=20 student@127.0.0.1 "$@"; }
+          stop() { for m in $NODES; do [ -f "$V/$m.pid" ] && kill "$(cat "$V/$m.pid")" 2>/dev/null || true; done
+                   kill "$MEMLOG" 2>/dev/null || true; cat "$W/five-mem.log" >> "$L" 2>/dev/null || true; }
+          trap stop EXIT
           i=0
           for n in $NODES; do
             i=$((i + 1))
@@ -197,16 +205,12 @@ jobs:
               -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03,mac=52:54:00:00:03:1$i \
               -netdev "tap,id=n1,ifname=tap-$n,script=no,downscript=no" -device e1000,netdev=n1,addr=08,mac=52:54:00:00:08:1$i \
               -vga std -pidfile "$V/$n.pid" -daemonize
-          done
-          # return 0 for every node: with set -e, a function whose last test fails (every node but the last) stops the script
-          port() { i=0; for n in $NODES; do i=$((i + 1)); if [ "$n" = "$1" ]; then echo "1230$i"; fi; done; return 0; }
-          on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 student@127.0.0.1 "$@"; }
-          stop() { for n in $NODES; do [ -f "$V/$n.pid" ] && kill "$(cat "$V/$n.pid")" 2>/dev/null || true; done
-                   kill "$MEMLOG" 2>/dev/null || true; cat "$W/five-mem.log" >> "$L" 2>/dev/null || true; }
-          trap stop EXIT
-          for n in $NODES; do
-            for t in $(seq 1 90); do on "$n" true 2>/dev/null && break; sleep 10; done
-            on "$n" true || { log "FAIL $n: no SSH after 15 minutes"; tail -40 "$V/$n.serial"; exit 1; }
+            # One at a time: five first boots at once on 4 CPUs left guests too busy to answer SSH. The next VM starts only
+            # when this one answers; the result is the loop's own, not a one-shot recheck.
+            up=0; t0=$SECONDS
+            for t in $(seq 1 90); do on "$n" true 2>/dev/null && { up=1; break; }; sleep 10; done
+            [ $up = 1 ] || { log "FAIL $n: no SSH after 15 minutes"; tail -40 "$V/$n.serial" | tee -a "$L"; exit 1; }
+            log "$n answers SSH ($((SECONDS - t0)) s after start)"
           done
           sleep 30   # mercury, venus, earth and jupiter leave the desktop on their first boot
           bad=0
