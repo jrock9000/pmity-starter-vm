@@ -226,22 +226,36 @@ jobs:
           fi
           [ $bad = 0 ] || { log "five-node checks failed"; exit 1; }
           log "== K3s: server on mercury, agents on venus, earth, mars, jupiter (over enp0s8)"
-          on mercury "echo pmity | sudo -S -p '' sh -c 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1
-          tok=$(on mercury "echo pmity | sudo -S -p '' cat /var/lib/rancher/k3s/server/node-token")
+          # Nothing here may wait forever: k3s's units have no start timeout, so an agent that cannot join blocks its
+          # installer for good (2026-12-24 run 51536687742 sat 55 minutes at "Starting k3s-agent" with no evidence).
+          # So: every command has a time limit, agents are installed without starting and then started without waiting,
+          # and a failure leaves each node's k3s journal in five-node.log.
+          k3sdump() { for n in $NODES; do u=k3s-agent; [ "$n" = mercury ] && u=k3s
+            log "---- $n: $u"
+            sv "$n" "systemctl status $u --no-pager -l 2>&1 | head -15; journalctl -u $u -n 60 --no-pager 2>&1" >> "$L" 2>&1 || true
+          done; on mercury "ss -ltn 2>&1 | head -20" >> "$L" 2>&1 || true; }
+          sv() { on "$1" "echo pmity | sudo -S -p '' sh -c '$2'"; }
+          timeout 900 bash -c "$(declare -f port on sv); NODES='$NODES'; sv mercury 'curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC=\"server --node-ip 172.16.10.11 --flannel-iface enp0s8 --write-kubeconfig-mode 644\" sh -'" >> "$L" 2>&1 \
+            || { log "FAIL: K3s server install on mercury did not finish in 15 minutes"; k3sdump; exit 1; }
+          tok=$(sv mercury "cat /var/lib/rancher/k3s/server/node-token")
+          [ -n "$tok" ] || { log "FAIL: no join token on mercury"; k3sdump; exit 1; }
           a=11
           for n in venus earth mars jupiter; do
             a=$((a + 1))
-            on "$n" "echo pmity | sudo -S -p '' sh -c 'curl -sfL https://get.k3s.io | K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh -'" >> "$L" 2>&1 &
+            pong=$(on "$n" "curl -sk -m 10 https://172.16.10.11:6443/ping" || true)
+            log "$n -> mercury:6443 /ping: [$pong]"
+            timeout 600 bash -c "$(declare -f port on sv); NODES='$NODES'; sv $n 'curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_START=true K3S_URL=https://172.16.10.11:6443 K3S_TOKEN=$tok INSTALL_K3S_EXEC=\"agent --node-ip 172.16.10.$a --flannel-iface enp0s8\" sh -'" >> "$L" 2>&1 \
+              || { log "FAIL: K3s agent install on $n did not finish in 10 minutes"; k3sdump; exit 1; }
+            sv "$n" "systemctl start --no-block k3s-agent"
           done
-          wait
           ok=0
-          for t in $(seq 1 60); do
-            ready=$( (on mercury "k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
+          for t in $(seq 1 90); do
+            ready=$( (on mercury "timeout 20 k3s kubectl get nodes --no-headers 2>/dev/null" || true) | awk '$2 == "Ready"' | wc -l)
             [ "$ready" = 5 ] && { ok=1; break; }
             sleep 10
           done
-          on mercury "k3s kubectl get nodes -o wide" | tee -a "$L"
-          [ $ok = 1 ] || { log "FAIL: $ready of 5 nodes Ready after 10 minutes"; exit 1; }
+          on mercury "timeout 20 k3s kubectl get nodes -o wide" 2>&1 | tee -a "$L" || true
+          [ $ok = 1 ] || { log "FAIL: $ready of 5 nodes Ready after 15 minutes"; k3sdump; exit 1; }
           log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
           stop; trap - EXIT
           for n in $NODES; do sudo ip link del "tap-$n" || true; done; sudo ip link del pmity-br || true
