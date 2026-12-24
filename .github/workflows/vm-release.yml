@@ -169,7 +169,16 @@ jobs:
           # Every card needs its own MAC address (mac= below). QEMU's default gives the second card of every VM the same
           # one, and five identical MACs on one bridge break ARP: 2026-12-23 run 51486126575 showed every neighbour FAILED.
           # VirtualBox gives each imported VM new MACs; vm-setup.yml's linux-five job checks that.
+          # Five VMs on one 16 GB / 4 CPU runner: run 51587846232 (12.8 GB of guests, 10 vCPUs) starved the runner until it
+          # "lost communication". So: KSM merges the five copies' identical pages, a balloon device hands freed guest
+          # memory back, an 8 GB swap file absorbs peaks, QEMU runs at lower priority than the runner, mercury (the K3s
+          # server) gets 2 vCPUs and the others 1; host memory is logged every 30 s into five-node.log.
+          echo 1 | sudo tee /sys/kernel/mm/ksm/run >/dev/null; echo 1000 | sudo tee /sys/kernel/mm/ksm/pages_to_scan >/dev/null
+          SW=/mnt/five.swap; sudo fallocate -l 8G "$SW" 2>/dev/null || { SW=/five.swap; sudo fallocate -l 8G "$SW"; }
+          sudo chmod 600 "$SW" && sudo mkswap -q "$SW" && sudo swapon "$SW"
           { echo "runner: $(nproc) CPUs"; free -m; } | tee -a "$L"
+          ( while :; do echo "mem $(date +%T) $(free -m | awk '/^Mem/{print "used="$3" avail="$7} /^Swap/{print "swap="$3}' | tr '\n' ' ') ksm_sharing=$(cat /sys/kernel/mm/ksm/pages_sharing)" >> "$W/five-mem.log"; sleep 30; done ) &
+          MEMLOG=$!
           sudo ip link add pmity-br type bridge && sudo ip link set pmity-br up
           NODES="mercury venus earth mars jupiter"
           i=0
@@ -180,8 +189,9 @@ jobs:
             # Memory: mercury (the K3s server) gets the 4 GB the laptop plan gives it; the others get less than on a laptop
             # (plan: 4/4/6/5 GB) because this runner has 16 GB for all five. 1.5 GB each was too little: 2026-12-24 run
             # 51556681066 had mercury's k3s 1.9 GB into swap, its API timing out, and no agent could join.
-            mem=2048; [ "$n" = mercury ] && mem=4096; [ "$n" = mars ] && mem=2560
-            qemu-system-x86_64 -machine pc -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp 2 -accel $acc -display none \
+            mem=2048; cpu=1; [ "$n" = mercury ] && { mem=4096; cpu=2; }; [ "$n" = mars ] && mem=2560
+            nice -n 10 qemu-system-x86_64 -machine pc,mem-merge=on -global PIIX4_PM.acpi-root-pci-hotplug=off -m $mem -smp $cpu -accel $acc -display none \
+              -device virtio-balloon-pci,free-page-reporting=on,addr=0a \
               -serial "file:$V/$n.serial" -smbios "type=1,serial=pmity-node:$n" \
               -drive "file=$V/$n.qcow2,if=none,id=d0" -device ahci,id=ahci,addr=0d -device ide-hd,drive=d0,bus=ahci.0 \
               -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:1230$i-:22" -device e1000,netdev=n0,addr=03,mac=52:54:00:00:03:1$i \
@@ -191,7 +201,8 @@ jobs:
           # return 0 for every node: with set -e, a function whose last test fails (every node but the last) stops the script
           port() { i=0; for n in $NODES; do i=$((i + 1)); if [ "$n" = "$1" ]; then echo "1230$i"; fi; done; return 0; }
           on() { p=$(port "$1"); shift; sshpass -p pmity ssh -p "$p" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 student@127.0.0.1 "$@"; }
-          stop() { for n in $NODES; do [ -f "$V/$n.pid" ] && kill "$(cat "$V/$n.pid")" 2>/dev/null || true; done; }
+          stop() { for n in $NODES; do [ -f "$V/$n.pid" ] && kill "$(cat "$V/$n.pid")" 2>/dev/null || true; done
+                   kill "$MEMLOG" 2>/dev/null || true; cat "$W/five-mem.log" >> "$L" 2>/dev/null || true; }
           trap stop EXIT
           for n in $NODES; do
             for t in $(seq 1 90); do on "$n" true 2>/dev/null && break; sleep 10; done
@@ -266,6 +277,7 @@ jobs:
           log "five-node lab: all checks passed, 5 of 5 Kubernetes nodes Ready"
           stop; trap - EXIT
           for n in $NODES; do sudo ip link del "tap-$n" || true; done; sudo ip link del pmity-br || true
+          sudo swapoff "$SW" || true; sudo rm -f "$SW"
           rm -rf "$V"
 
       - name: Run every lab on the VM (course/checks/labtest_vm.py, cli-notes R10)
