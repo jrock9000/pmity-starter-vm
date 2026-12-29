@@ -29,11 +29,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VM: pmity-lab
       OUTD: ${{ github.workspace }}/desktop-report
+      # VirtualBox's shared clipboard uses this computer's X display: an Xvfb started before VirtualBox's service
+      DISPLAY: ':99'
     steps:
       - uses: actions/checkout@v4
       - name: VirtualBox 7.2 from virtualbox.org, with its kernel driver
         run: |
           set -x
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb xclip
+          (Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &) ; sleep 2; xdpyinfo -display :99 >/dev/null 2>&1 || xclip -version
           grep -cE 'vmx|svm' /proc/cpuinfo | head -1
           ls -l /dev/kvm || true
           # Oracle's signing key; two addresses, with retries (a cut-off download gives gpg nothing to read)
@@ -77,18 +81,14 @@ jobs:
           VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
           rm -f pmity-lab.ova
           VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
-      - name: Y1 login screen and session on Xorg (WaylandEnable=false), vmware driver
+      - name: Z1 student on Xorg (login screen Wayland), vmware driver, as the new build will be; redraw nudges
         if: always() && steps.vm.outcome == 'success'
-        env: { GDM_XORG: '1', VRAM: '128', NO_WELCOME: '1', DND: bidirectional }
-        run: bash desktop/session-test.sh Y1-gdmxorg-vmware
-      - name: Y2 login screen and session on Xorg, modesetting driver
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, NUDGE: '1' }
+        run: bash desktop/session-test.sh Z1-xorg-vmware
+      - name: Z2 the same with the modesetting driver
         if: always() && steps.vm.outcome == 'success'
-        env: { GDM_XORG: '1', VRAM: '128', NO_WELCOME: '1', DND: bidirectional, XDRIVER: modesetting }
-        run: bash desktop/session-test.sh Y2-gdmxorg-modesetting
-      - name: Y3 Xorg session only, 3D acceleration on
-        if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', DND: bidirectional, ACCEL3D: '1' }
-        run: bash desktop/session-test.sh Y3-xorg-3d
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, NUDGE: '1', XDRIVER: modesetting }
+        run: bash desktop/session-test.sh Z2-xorg-modesetting
       - name: Results
         if: always()
         run: cat "$OUTD/results.txt" 2>/dev/null || true

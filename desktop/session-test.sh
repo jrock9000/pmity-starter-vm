@@ -11,6 +11,8 @@
 #   GDM_XORG=1              WaylandEnable=false in /etc/gdm3/custom.conf: the login screen and every session use Xorg
 #   ACCEL3D=1               the VM's 3D acceleration on
 #   DND=bidirectional       the VM's drag-and-drop mode (default: as the VM has it)
+#   NO_UPGRADE=1            Prompt=never in /etc/update-manager/release-upgrades (no "Upgrade Available" window)
+#   NUDGE=1                 after login, try ways to make the display redraw (xrandr in the student session)
 # The script prints RESULT lines; with STRICT=1 it exits 1 unless the desktop is drawn and the drop arrives.
 set -u
 P=${1:?name}
@@ -63,6 +65,9 @@ if [ -n "${GDM_XORG:-}" ]; then
     sudo_vm "grep -q '^WaylandEnable=false' /etc/gdm3/custom.conf || sed -i 's/^\[daemon\]\$/[daemon]\nWaylandEnable=false/' /etc/gdm3/custom.conf"
     changed=1
 fi
+if [ -n "${NO_UPGRADE:-}" ]; then
+    sudo_vm "sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades"; changed=1
+fi
 if [ -n "${NO_WELCOME:-}" ]; then
     vmrun 'mkdir -p ~/.config && echo yes > ~/.config/gnome-initial-setup-done'
 fi
@@ -81,6 +86,19 @@ sleep 60
 shot 3-after-login
 c=$(colours "$O/3-after-login.png"); n=${c##*colours: }
 if [ "${n:-0}" -gt 50 ] 2>/dev/null; then result "desktop drawn after login, no resize ($c)"; else result "BLACK AFTER LOGIN until the window is resized ($c)"; FAIL=1; fi
+if [ -n "${NUDGE:-}" ]; then
+    X='DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority'
+    out=$(vmrun "$X xrandr | awk '/ connected/{print \$1; exit}'")
+    cur=$(vmrun "$X xrandr | awk '/\\*/{print \$1; exit}'")
+    say "output $out, mode $cur"
+    vmrun "$X xrandr --output $out --auto"; sleep 5; shot 3a-nudge-auto
+    c=$(colours "$O/3a-nudge-auto.png"); n=${c##*colours: }
+    [ "${n:-0}" -gt 50 ] 2>/dev/null && result "nudge xrandr --auto: drawn ($c)" || result "nudge xrandr --auto: still black ($c)"
+    other=$(vmrun "$X xrandr | awk '/^ +[0-9]+x[0-9]+/{print \$1}' | grep -vx '$cur' | tail -1")
+    vmrun "$X xrandr --output $out --mode $other; sleep 1; $X xrandr --output $out --mode $cur"; sleep 5; shot 3b-nudge-mode-and-back
+    c=$(colours "$O/3b-nudge-mode-and-back.png"); n=${c##*colours: }
+    [ "${n:-0}" -gt 50 ] 2>/dev/null && result "nudge mode $other and back to $cur: drawn ($c)" || result "nudge mode $other and back: still black ($c)"
+fi
 # a laptop-sized VirtualBox window: the size hint the VirtualBox window sends when the student resizes it
 VBoxManage controlvm "$VM" setvideomodehint 1440 900 32
 sleep 20
@@ -113,6 +131,23 @@ for s in clipboard draganddrop; do
 done
 sudo_vm journalctl -b --no-pager > "$O/journal.txt" 2>&1
 vmrun 'cat ~/.local/share/xorg/Xorg.0.log 2>/dev/null' > "$O/Xorg.0.log" 2>&1
+
+# shared clipboard, both ways: this computer's clipboard is the X display VirtualBox runs on (Xvfb, $DISPLAY); the
+# VM's is the student's Xorg session. xclip is put in the VM for the test only (the next variant starts from the snapshot).
+if [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null; then
+    sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q xclip" >/dev/null 2>&1
+    GX='DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority'
+    t1="pmity host to VM $P $RANDOM"
+    printf '%s' "$t1" | xclip -selection clipboard -i; sleep 4
+    got=$(vmrun "$GX timeout 10 xclip -selection clipboard -o 2>&1")
+    [ "$got" = "$t1" ] && result "clipboard laptop -> VM: ok" || { result "CLIPBOARD laptop -> VM: got '$got'"; FAIL=1; }
+    t2="pmity VM to host $P $RANDOM"
+    vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i; sleep 1"; sleep 4
+    got=$(timeout 10 xclip -selection clipboard -o 2>&1)
+    [ "$got" = "$t2" ] && result "clipboard VM -> laptop: ok" || { result "CLIPBOARD VM -> laptop: got '$got'"; FAIL=1; }
+else
+    result "clipboard not tested (no X display or xclip on this computer)"
+fi
 
 say "host-to-guest drag and drop of a file onto the desktop (VirtualBox's IGuestDnDTarget)"
 F=pmity-dnd-test-$P.txt
