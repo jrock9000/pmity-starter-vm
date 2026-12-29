@@ -144,7 +144,7 @@ if [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null; then
     got=$(vmrun "$GX timeout 10 xclip -selection clipboard -o 2>&1")
     [ "$got" = "$t1" ] && result "clipboard laptop -> VM: ok" || { result "CLIPBOARD laptop -> VM: got '$got'"; FAIL=1; }
     t2="pmity VM to host $P $RANDOM"
-    vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i >/dev/null 2>&1 </dev/null; sleep 1"; sleep 4
+    vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i >/dev/null 2>&1; sleep 1"; sleep 4
     got=$(timeout 10 xclip -selection clipboard -o 2>&1)
     [ "$got" = "$t2" ] && result "clipboard VM -> laptop: ok" || { result "CLIPBOARD VM -> laptop: got '$got'"; FAIL=1; }
 else
