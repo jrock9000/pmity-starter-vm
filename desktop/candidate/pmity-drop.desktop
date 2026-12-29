@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Drop files here
+Comment=Drag files from your laptop onto this window; they are copied into Downloads
+Exec=/usr/local/bin/pmity-drop
+Icon=document-save
+Terminal=false
+Categories=Utility;

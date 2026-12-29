@@ -51,7 +51,9 @@ jobs:
       - name: This repository's helper scripts
         uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            desktop
 
       - name: Room to build (the image needs about 15 GB)
         run: |
@@ -461,6 +463,39 @@ jobs:
           (cd "$S" && bash pmity-assemble-vm.sh)
           (cd "$S" && sha256sum -c pmity-lab.ova.sha256)
           rm -rf "$S"
+
+      - name: The desktop in real VirtualBox (desktop/session-test.sh) - login, Xorg, display, clipboard both ways, drag and drop
+        # QEMU (above) has no VirtualBox guest services, so this is the only check of what the student's VirtualBox does
+        # with the VM's desktop. Oracle's VirtualBox 7.2 replaces Ubuntu's here; nothing after this step runs QEMU.
+        env:
+          DISPLAY: ':99'
+          OUTD: ${{ env.W }}/desktop-report
+          STRICT: '1'
+          FRONTEND: gui       # VirtualBox's window, as a student has it (headless VirtualBox has no host clipboard)
+        run: |
+          set -euo pipefail
+          sudo rm -rf "$W/course/ova/build"     # the build's raw disk; only out/pmity-lab.ova is used from here on
+          df -h /mnt
+          bash desktop/install-virtualbox.sh /mnt/vbox-vms
+          VBoxManage import "$W/course/ova/out/pmity-lab.ova" --vsys 0 --vmname pmity-lab >/dev/null
+          mkdir -p "$OUTD"
+          VBoxManage showvminfo pmity-lab --machinereadable > "$OUTD/vminfo-as-imported.txt"
+          bad=0
+          for want in 'draganddrop="bidirectional"' 'clipboard="bidirectional"' 'audio_out="on"' 'vram=128' 'graphicscontroller="vmsvga"'; do
+            grep -qx "$want" "$OUTD/vminfo-as-imported.txt" && echo "ok   $want" || { echo "::error::the VM's settings lack $want"; bad=1; }
+          done
+          bash desktop/session-test.sh release || bad=1
+          VBoxManage unregistervm pmity-lab --delete >/dev/null 2>&1 || true
+          cat "$OUTD/results.txt"
+          [ $bad = 0 ] || { echo "::error::the VM's desktop in VirtualBox failed a check (see the desktop-report artifact)"; exit 1; }
+
+      - name: Keep the desktop report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-report
+          path: ${{ env.W }}/desktop-report
+          if-no-files-found: ignore
 
       - name: Publish the release
         if: inputs.publish

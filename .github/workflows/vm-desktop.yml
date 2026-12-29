@@ -1,0 +1,70 @@
+# vm-desktop: the class VM's desktop in real VirtualBox, as a student has it.
+#
+# vm-release.yml boots the VM in QEMU (no VirtualBox Guest Additions there) and vm-setup.yml only imports it, so neither
+# shows what the student's desktop does with VirtualBox's guest services: shared clipboard and drag and drop. This
+# workflow installs VirtualBox 7.2 from virtualbox.org on a GitHub Linux machine, imports a published class VM (or the
+# .ova a vm-release run keeps), starts it, logs in at the login screen by typing as a student would, and records:
+# screenshots, the session type (Wayland or Xorg), the guest tools running, the VM's clipboard and drag-and-drop modes,
+# and a real host-to-guest drag and drop of a file through VirtualBox's own API (IGuestDnDTarget, what the VirtualBox
+# window calls when a student drops a file on it).
+name: vm-desktop
+on:
+  push:
+    branches: ['vm/desktop-**']
+    paths: [.github/workflows/vm-desktop.yml, desktop/**]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Class VM release to test (starter-vm-<sha12>); empty = the latest
+        required: false
+        default: ''
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Class VM desktop in VirtualBox (login, session, clipboard, drag and drop)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VM: pmity-lab
+      OUTD: ${{ github.workspace }}/desktop-report
+      # VirtualBox's shared clipboard uses this computer's X display: an Xvfb started before VirtualBox's service
+      DISPLAY: ':99'
+    steps:
+      - uses: actions/checkout@v4
+      - name: VirtualBox 7.2 from virtualbox.org, its kernel driver, Python API, X display for the clipboard
+        run: |
+          mkdir -p "$OUTD"
+          # as in vm-release.yml: Ubuntu's VirtualBox, installed to write the .ova, is half-configured when this runs
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q virtualbox || true
+          dpkg -l 'virtualbox*' | grep -E '^.. +virtualbox' || true
+          bash desktop/install-virtualbox.sh /mnt/vms
+          sudo mkdir -p /mnt/ova && sudo chown "$USER" /mnt/ova
+      - name: The class VM, as published
+        id: vm
+        run: |
+          T="${{ github.event.inputs.tag }}"
+          [ -n "$T" ] || T=$(gh api repos/${{ github.repository }}/releases/latest --jq .tag_name)
+          echo "release: $T" | tee "$OUTD/release.txt"
+          cd /mnt/ova
+          gh release download "$T" -R ${{ github.repository }} -p 'pmity-lab.ova.part*' -p pmity-lab.ova.sha256
+          cat pmity-lab.ova.part* > pmity-lab.ova && rm -f pmity-lab.ova.part*
+          sha256sum -c pmity-lab.ova.sha256
+          # as setup/pmity-vm.sh does it for one VM
+          VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
+          rm -f pmity-lab.ova
+          VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
+      - name: G1 the new build's desktop settings, in VirtualBox's window (clipboard with this computer's)
+        if: always() && steps.vm.outcome == 'success'
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, CANDIDATE: '1', FRONTEND: gui }
+        run: bash desktop/session-test.sh G1-candidate-gui
+      - name: Results
+        if: always()
+        run: cat "$OUTD/results.txt" 2>/dev/null || true
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-report
+          path: desktop-report
