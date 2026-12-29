@@ -25,8 +25,9 @@ say() { echo "[$P $(date -u +%H:%M:%S)] $*"; }
 colours() { python3 -c "from PIL import Image; im=Image.open('$1'); print(im.size, 'colours:', len(set(im.convert('L').getdata())))" 2>&1 | tail -1; }
 shot() { VBoxManage controlvm "$VM" screenshotpng "$O/$1.png" >/dev/null 2>&1 && say "screenshot $1.png $(colours "$O/$1.png")" || say "screenshot $1 failed"; }
 enter() { VBoxManage controlvm "$VM" keyboardputscancode 1c 9c; }
-vmrun() { $SSH "$@"; }
-sudo_vm() { $SSH "echo pmity | sudo -S -p '' $*"; }
+# every command in the VM has a time limit: a hung command must fail the step, not the whole run
+vmrun() { timeout 180 $SSH "$@"; }
+sudo_vm() { timeout 300 $SSH "echo pmity | sudo -S -p '' $*"; }
 FAIL=0
 result() { echo "RESULT $P: $*" | tee -a "$O/result.txt" "$OUTD/results.txt"; }
 
@@ -138,11 +139,12 @@ if [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null; then
     sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q xclip" >/dev/null 2>&1
     GX='DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority'
     t1="pmity host to VM $P $RANDOM"
-    printf '%s' "$t1" | xclip -selection clipboard -i; sleep 4
+    # xclip -i stays in the background to own the selection: its output goes nowhere, or SSH would wait for it forever
+    printf '%s' "$t1" | xclip -selection clipboard -i >/dev/null 2>&1; sleep 4
     got=$(vmrun "$GX timeout 10 xclip -selection clipboard -o 2>&1")
     [ "$got" = "$t1" ] && result "clipboard laptop -> VM: ok" || { result "CLIPBOARD laptop -> VM: got '$got'"; FAIL=1; }
     t2="pmity VM to host $P $RANDOM"
-    vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i; sleep 1"; sleep 4
+    vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i >/dev/null 2>&1 </dev/null; sleep 1"; sleep 4
     got=$(timeout 10 xclip -selection clipboard -o 2>&1)
     [ "$got" = "$t2" ] && result "clipboard VM -> laptop: ok" || { result "CLIPBOARD VM -> laptop: got '$got'"; FAIL=1; }
 else
