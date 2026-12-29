@@ -13,6 +13,8 @@
 #   DND=bidirectional       the VM's drag-and-drop mode (default: as the VM has it)
 #   NO_UPGRADE=1            Prompt=never in /etc/update-manager/release-upgrades (no "Upgrade Available" window)
 #   CANDIDATE=1             install desktop/candidate/ as the new build does: Xorg modesetting driver, display refresh at login
+#   GA_UPSTREAM=1           replace Ubuntu's VirtualBox guest tools (7.0.16) with VirtualBox's own Guest Additions of
+#                           this computer's VirtualBox version (VBoxLinuxAdditions.run from its ISO), then reboot
 #   NUDGE=1                 after login, try ways to make the display redraw (xrandr in the student session)
 # The script prints RESULT lines; with STRICT=1 it exits 1 unless the desktop is drawn and the drop arrives.
 set -u
@@ -77,6 +79,23 @@ if [ -n "${NO_UPGRADE:-}" ]; then
 fi
 if [ -n "${NO_WELCOME:-}" ]; then
     vmrun 'mkdir -p ~/.config && echo yes > ~/.config/gnome-initial-setup-done'
+fi
+if [ -n "${GA_UPSTREAM:-}" ]; then
+    v=$(VBoxManage --version | sed 's/r.*//; s/_.*//')
+    iso=/usr/share/virtualbox/VBoxGuestAdditions.iso
+    [ -f "$iso" ] || { iso=/tmp/VBoxGuestAdditions_$v.iso; curl -fsSL --retry 5 -o "$iso" "https://download.virtualbox.org/virtualbox/$v/VBoxGuestAdditions_$v.iso"; }
+    say "Guest Additions $v from $iso"
+    vmrun 'cat > /tmp/ga.iso' < "$iso"
+    {
+    sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get purge -y -q virtualbox-guest-utils virtualbox-guest-x11" | tail -3
+    sudo_vm "sh -c 'mkdir -p /mnt/ga && mount -o loop,ro /tmp/ga.iso /mnt/ga && sh /mnt/ga/VBoxLinuxAdditions.run --nox11; echo rc=\$?; umount /mnt/ga'"
+    vmrun 'ls /usr/src | grep -i headers; ls /opt | grep -i VBox; command -v VBoxClient VBoxDRMClient; VBoxControl --nologo --version'
+    } > "$O/ga-install.txt" 2>&1
+    tail -25 "$O/ga-install.txt"
+    say "reboot after the Guest Additions"
+    sudo_vm systemctl reboot >/dev/null 2>&1; sleep 20
+    for i in $(seq 1 90); do vmrun true 2>/dev/null && break; sleep 5; done
+    changed=0
 fi
 if [ $changed = 1 ]; then
     sudo_vm systemctl restart accounts-daemon gdm3 2>&1 | tail -2
@@ -177,8 +196,11 @@ fi
 sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'dnd|drag' | tail -40 > "$O/journal-dnd.txt"
 
 # VirtualBox's own log of the VM (shared clipboard and drag and drop, host side) and the VM's, after the tests
-grep -hiE 'shcl|clipboard|dnd|drag' /mnt/vms/"$VM"/Logs/VBox.log > "$O/vbox-log-clipboard-dnd.txt" 2>/dev/null
+CFG=$(VBoxManage showvminfo "$VM" --machinereadable | sed -n 's/^CfgFile="\(.*\)"$/\1/p')
+cp "$(dirname "$CFG")/Logs/VBox.log" "$O/VBox.log" 2>/dev/null
+grep -hiE 'shcl|clipboard|dnd|drag' "$O/VBox.log" > "$O/vbox-log-clipboard-dnd.txt" 2>/dev/null
 sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'shcl|clipboard' | tail -60 > "$O/journal-clipboard.txt"
+sudo_vm journalctl -b --no-pager -t pmity-display-refresh 2>/dev/null > "$O/journal-display-refresh.txt"
 say "power off"
 sudo_vm systemctl poweroff >/dev/null 2>&1
 for i in $(seq 1 40); do VBoxManage showvminfo "$VM" --machinereadable | grep -q '^VMState="poweroff"' && break; sleep 3; done
