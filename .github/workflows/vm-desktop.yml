@@ -43,7 +43,7 @@ jobs:
           sudo gpg --dearmor --yes -o /usr/share/keyrings/oracle-virtualbox-2016.gpg /tmp/oracle_vbox_2016.asc
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/oracle-virtualbox-2016.gpg] https://download.virtualbox.org/virtualbox/debian noble contrib" | sudo tee /etc/apt/sources.list.d/virtualbox.list
           sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q linux-headers-$(uname -r) sshpass python3-setuptools
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q linux-headers-$(uname -r) sshpass python3-setuptools python3-pil
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q virtualbox-7.2
           # VirtualBox and KVM cannot both own the CPU's virtualization
           sudo modprobe -r kvm_intel kvm_amd kvm || true
@@ -77,11 +77,17 @@ jobs:
           VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
           rm -f pmity-lab.ova
           VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
-      - name: Phase A, the VM as a student gets it (default session)
-        run: bash desktop/session-test.sh A
-      - name: Phase B, the "Ubuntu on Xorg" session
+      - name: X1 Xorg session, vmware driver, 128 MB video memory
         if: always() && steps.vm.outcome == 'success'
-        run: bash desktop/session-test.sh B
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1' }
+        run: bash desktop/session-test.sh X1-xorg-vmware
+      - name: X2 Xorg session, modesetting driver, 128 MB video memory
+        if: always() && steps.vm.outcome == 'success'
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', XDRIVER: modesetting }
+        run: bash desktop/session-test.sh X2-xorg-modesetting
+      - name: Results
+        if: always()
+        run: cat "$OUTD/results.txt" 2>/dev/null || true
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@v4

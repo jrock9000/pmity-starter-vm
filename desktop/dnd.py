@@ -3,6 +3,7 @@
 own API (IGuestDnDTarget: enter, move, drop, sendData), which is what the VirtualBox window does when a student drags a
 file from their laptop onto the VM. Prints each step's result; exit 0 only when VirtualBox reports the data sent."""
 import sys
+import time
 import traceback
 
 vm_name, path = sys.argv[1], sys.argv[2]
@@ -33,13 +34,27 @@ try:
     print(f"screen {w}x{h}; dropping at {x},{y}")
     fmts = ["text/uri-list"]
     copy = C.DnDAction_Copy
-    act = tgt.enter(0, x, y, copy, [copy], fmts)
-    print("enter ->", act)
-    act = tgt.move(0, x, y, copy, [copy], fmts)
-    print("move ->", act)
-    res = tgt.drop(0, x, y, copy, [copy], fmts)
-    print("drop ->", res)
-    fmt = res[0] if isinstance(res, (list, tuple)) else "text/uri-list"
+    fmt = ""
+    for attempt in range(1, 4):
+        # a real drag: the pointer enters the window and moves over the target for a moment before the button is let go
+        act = tgt.enter(0, x - 40, y - 40, copy, [copy], fmts)
+        print(f"try {attempt}: enter ->", act)
+        for i in range(8):
+            time.sleep(0.4)
+            act = tgt.move(0, x - 40 + 5 * i, y - 40 + 5 * i, copy, [copy], fmts)
+        print(f"try {attempt}: move ->", act)
+        time.sleep(1)
+        res = tgt.drop(0, x, y, copy, [copy], fmts)
+        print(f"try {attempt}: drop ->", res)
+        # drop returns (action, format): the action the guest chose, and the format it asked for
+        fmt = next((v for v in res if isinstance(v, str)), "") if isinstance(res, (list, tuple)) else ""
+        if fmt:
+            break
+        try:
+            tgt.leave(0)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(3)
     if not fmt:
         print("DND FAILED: the guest accepted no format at the drop point")
     else:
