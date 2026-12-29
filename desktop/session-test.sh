@@ -210,7 +210,11 @@ vmrun "$GX setsid gnome-terminal >/dev/null 2>&1 < /dev/null &"; sleep 8; front 
 shot 5-terminal
 drop T2 all terminal
 if [ -x "$HERE/candidate/pmity-drop" ] && vmrun 'test -x /usr/local/bin/pmity-drop'; then
-    vmrun "$GX setsid /usr/local/bin/pmity-drop >/dev/null 2>&1 < /dev/null &"; sleep 6; front 'Drop files here'
+    vmrun "pkill -f gnome-terminal-server; pkill -x nautilus" ; sleep 2
+    vmrun "$GX setsid /usr/local/bin/pmity-drop >/tmp/pmity-drop.log 2>&1 < /dev/null &"; sleep 8
+    { echo "== pmity-drop process"; vmrun 'pgrep -af pmity-drop'; echo "== its output"; vmrun 'cat /tmp/pmity-drop.log';
+      echo "== windows"; vmrun "$GX xdotool search --onlyvisible --name 'Drop files here'"; } >> "$O/dnd.txt" 2>&1
+    front 'Drop files here'
     shot 5-drop-window
     drop T1 all drop-window
     drop T1b copy drop-window
