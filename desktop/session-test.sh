@@ -72,8 +72,8 @@ if [ -n "${GDM_XORG:-}" ]; then
     changed=1
 fi
 if [ -n "${CANDIDATE:-}" ]; then
-    for f in 20-pmity-display.conf pmity-display-refresh pmity-display-refresh.desktop; do vmrun "cat > /tmp/$f" < "$HERE/candidate/$f"; done
-    sudo_vm "sh -c 'install -D -m 644 /tmp/20-pmity-display.conf /etc/X11/xorg.conf.d/20-pmity-display.conf && install -m 755 /tmp/pmity-display-refresh /usr/local/bin/ && install -m 644 /tmp/pmity-display-refresh.desktop /etc/xdg/autostart/'"
+    for f in 20-pmity-display.conf pmity-display-refresh pmity-display-refresh.desktop pmity-drop pmity-drop.desktop; do vmrun "cat > /tmp/$f" < "$HERE/candidate/$f"; done
+    sudo_vm "sh -c 'install -D -m 644 /tmp/20-pmity-display.conf /etc/X11/xorg.conf.d/20-pmity-display.conf && install -m 755 /tmp/pmity-display-refresh /tmp/pmity-drop /usr/local/bin/ && install -m 644 /tmp/pmity-display-refresh.desktop /etc/xdg/autostart/ && install -m 644 /tmp/pmity-drop.desktop /usr/share/applications/'"
     changed=1
 fi
 if [ -n "${NO_UPGRADE:-}" ]; then
@@ -197,18 +197,29 @@ drop() {  # drop NAME OFFER WHERE: WHERE = desktop or files
     fi
 }
 DNDFAIL=0
-drop D1 copy desktop
+GX='DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus'
+sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q xdotool" >/dev/null 2>&1   # for the test only
+front() {  # front NAME-PATTERN: that window fills the screen, on top
+    vmrun "$GX xdotool search --onlyvisible --name '$1' windowactivate --sync windowsize 100% 100% windowmove 0 0" >/dev/null 2>&1
+    sleep 3
+}
 drop D2 all desktop
-# a Files window on ~/Downloads, filling the screen (xdotool is put in the VM for the test only)
-sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q xdotool" >/dev/null 2>&1
-vmrun "DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus setsid nautilus --new-window /home/student/Downloads >/dev/null 2>&1 < /dev/null &"
-sleep 8
-vmrun "DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority xdotool search --onlyvisible --name Downloads windowactivate --sync windowsize 100% 100% windowmove 0 0" >/dev/null 2>&1
-sleep 3; shot 5-files-window
+vmrun "$GX setsid nautilus --new-window /home/student/Downloads >/dev/null 2>&1 < /dev/null &"; sleep 8; front Downloads
 drop D3 all files
-drop D4 copy files
-# the student-facing promise: a file dragged from the laptop (copy, move, link offered) lands in a Files window
-case $(grep -c 'DRAG AND DROP D3' "$OUTD/results.txt") in 0) ;; *) FAIL=1 ;; esac
+vmrun "$GX setsid gnome-terminal >/dev/null 2>&1 < /dev/null &"; sleep 8; front student@
+shot 5-terminal
+drop T2 all terminal
+if [ -x "$HERE/candidate/pmity-drop" ] && vmrun 'test -x /usr/local/bin/pmity-drop'; then
+    vmrun "$GX setsid /usr/local/bin/pmity-drop >/dev/null 2>&1 < /dev/null &"; sleep 6; front 'Drop files here'
+    shot 5-drop-window
+    drop T1 all drop-window
+    drop T1b copy drop-window
+    shot 5-drop-window-after
+    vmrun 'ls -la ~/Downloads | grep pmity-dnd' | tee -a "$O/dnd.txt"
+    # the student-facing promise: a file dragged from the laptop lands in Downloads through the drop window
+    grep -q 'drag and drop T1 (drop-window' "$OUTD/results.txt" && vmrun "test -f ~/Downloads/pmity-dnd-$P-T1.txt" &&
+        result "drop window: pmity-dnd-$P-T1.txt is in ~/Downloads" || { result "DROP WINDOW: the file is not in ~/Downloads"; FAIL=1; }
+fi
 sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'dnd|drag' | tail -40 > "$O/journal-dnd.txt"
 
 # VirtualBox's own log of the VM (shared clipboard and drag and drop, host side) and the VM's, after the tests

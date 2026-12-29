@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""pmity-drop: a window that takes files dragged from the student's laptop into the class VM and copies them to
+~/Downloads. VirtualBox's drag and drop cannot drop into Ubuntu 24.04's Files app (GTK 4 asks for the data before the
+drop, which VirtualBox's guest tools refuse) or onto its desktop icons; a GTK 3 window that asks only at the drop works.
+Checked in real VirtualBox by vm-desktop.yml (jrock9000/pmity-starter-vm)."""
+import os
+import shutil
+import urllib.parse
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+DEST = os.path.expanduser("~/Downloads")
+
+
+def copy_in(path):
+    name = os.path.basename(path.rstrip("/")) or "dropped"
+    dst = os.path.join(DEST, name)
+    base, ext = os.path.splitext(name)
+    n = 1
+    while os.path.exists(dst):  # never overwrite: report.txt, report (1).txt, ...
+        dst = os.path.join(DEST, f"{base} ({n}){ext}")
+        n += 1
+    if os.path.isdir(path):
+        shutil.copytree(path, dst)
+    else:
+        shutil.copy2(path, dst)
+    return os.path.basename(dst)
+
+
+def main():
+    os.makedirs(DEST, exist_ok=True)
+    win = Gtk.Window(title="Drop files here")
+    win.set_default_size(460, 300)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=24)
+    head = Gtk.Label()
+    head.set_markup("<big><b>Drop files here</b></big>")
+    text = Gtk.Label(label="Drag files or folders from your laptop onto this window.\nThey are copied into Downloads.")
+    text.set_justify(Gtk.Justification.CENTER)
+    status = Gtk.Label(label="")
+    status.set_line_wrap(True)
+    for w in (head, text, status):
+        box.pack_start(w, True, True, 0)
+    win.add(box)
+    win.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+    win.drag_dest_add_uri_targets()
+
+    def received(_w, _ctx, _x, _y, data, _info, _time):
+        done, failed = [], 0
+        for uri in data.get_uris() or []:
+            path = urllib.parse.unquote(urllib.parse.urlparse(uri).path)
+            try:
+                done.append(copy_in(path))
+            except OSError:
+                failed += 1
+        msg = "Copied into Downloads: " + ", ".join(done) if done else "Nothing was copied."
+        if failed:
+            msg += f"  ({failed} could not be copied)"
+        status.set_text(msg)
+
+    win.connect("drag-data-received", received)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
