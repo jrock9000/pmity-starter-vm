@@ -27,7 +27,8 @@ vmrun true || { say "no SSH after 450 s"; shot no-ssh; }
 say "SSH answers"
 if [ "$P" = B ]; then
     vmrun 'ls /usr/share/xsessions /usr/share/wayland-sessions' | tee "$O/sessions-available.txt"
-    XS=$(vmrun 'ls /usr/share/xsessions' | grep -m1 -E '^ubuntu-xorg\.desktop$|^ubuntu\.desktop$' | sed 's/\.desktop$//')
+    # Ubuntu 24.04 names its Xorg session ubuntu-xorg (xsessions/ubuntu.desktop is the same session name as Wayland's)
+    XS=ubuntu-xorg; vmrun "test -f /usr/share/xsessions/$XS.desktop" || say "no /usr/share/xsessions/$XS.desktop"
     say "Xorg session file: $XS"
     # choose it for student the way GDM's gear menu does: AccountsService's Session line
     printf '%s\n' "f=/var/lib/AccountsService/users/student" "touch \$f" \
@@ -61,8 +62,8 @@ echo "== VBoxControl"
 vmrun 'VBoxControl --nologo --version; VBoxControl --nologo guestproperty enumerate 2>/dev/null | grep -iE "GuestAdd|OS/|LoggedIn" | head -20'
 echo "== guest processes (VBoxClient, VBoxService, VBoxDRMClient, Xorg, gnome-shell)"
 vmrun 'ps -eo user,pid,args | grep -E "VBox|Xorg|Xwayland|gnome-shell" | grep -v grep'
-echo "== autostart entries for VBoxClient"
-vmrun 'ls /etc/xdg/autostart | grep -i vbox; cat /etc/xdg/autostart/vboxclient.desktop 2>/dev/null'
+echo "== what starts VBoxClient (autostart, Xsession.d)"
+vmrun 'ls /etc/xdg/autostart | grep -i vbox; ls /etc/X11/Xsession.d | grep -i vbox; cat /etc/X11/Xsession.d/*vbox* 2>/dev/null; dpkg -L virtualbox-guest-x11 virtualbox-guest-utils | grep -E "autostart|Xsession|bin/VBox"'
 echo "== GDM config"
 vmrun 'cat /etc/gdm3/custom.conf | grep -v "^#" | grep -v "^$"'
 echo "== student AccountsService"
