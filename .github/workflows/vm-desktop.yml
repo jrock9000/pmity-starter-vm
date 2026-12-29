@@ -36,7 +36,11 @@ jobs:
           set -x
           grep -cE 'vmx|svm' /proc/cpuinfo | head -1
           ls -l /dev/kvm || true
-          wget -qO- https://www.virtualbox.org/download/oracle_vbox_2016.asc | sudo gpg --dearmor -o /usr/share/keyrings/oracle-virtualbox-2016.gpg
+          # Oracle's signing key; two addresses, with retries (a cut-off download gives gpg nothing to read)
+          for u in https://www.virtualbox.org/download/oracle_vbox_2016.asc https://download.virtualbox.org/virtualbox/debian/oracle_vbox_2016.asc; do
+            curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/oracle_vbox_2016.asc "$u" && grep -q 'BEGIN PGP PUBLIC KEY' /tmp/oracle_vbox_2016.asc && break
+          done
+          sudo gpg --dearmor --yes -o /usr/share/keyrings/oracle-virtualbox-2016.gpg /tmp/oracle_vbox_2016.asc
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/oracle-virtualbox-2016.gpg] https://download.virtualbox.org/virtualbox/debian noble contrib" | sudo tee /etc/apt/sources.list.d/virtualbox.list
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q linux-headers-$(uname -r) sshpass python3-setuptools
@@ -60,6 +64,7 @@ jobs:
             || sudo VBOX_INSTALL_PATH=/usr/lib/virtualbox pip3 install --break-system-packages . 2>&1 | tail -5
           python3 -c 'import vboxapi; print("vboxapi", vboxapi.__file__)'
       - name: The class VM, as published
+        id: vm
         run: |
           T="${{ github.event.inputs.tag }}"
           [ -n "$T" ] || T=$(gh api repos/${{ github.repository }}/releases/latest --jq .tag_name)
@@ -75,7 +80,7 @@ jobs:
       - name: Phase A, the VM as a student gets it (default session)
         run: bash desktop/session-test.sh A
       - name: Phase B, the "Ubuntu on Xorg" session
-        if: always()
+        if: always() && steps.vm.outcome == 'success'
         run: bash desktop/session-test.sh B
       - name: Keep the report
         if: always()
