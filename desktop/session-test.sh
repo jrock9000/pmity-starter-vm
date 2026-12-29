@@ -209,7 +209,9 @@ drop D3 all files
 vmrun "$GX setsid gnome-terminal >/dev/null 2>&1 < /dev/null &"; sleep 8; front student@
 shot 5-terminal
 drop T2 all terminal
-if [ -x "$HERE/candidate/pmity-drop" ] && vmrun 'test -x /usr/local/bin/pmity-drop'; then
+if ! vmrun 'test -x /usr/local/bin/pmity-drop'; then
+    result "DROP WINDOW: /usr/local/bin/pmity-drop is not in the VM"; FAIL=1
+else
     vmrun "pkill -f gnome-terminal-server; $GX nautilus -q" >/dev/null 2>&1; sleep 3
     vmrun "$GX setsid /usr/local/bin/pmity-drop >/tmp/pmity-drop.log 2>&1 < /dev/null &"; sleep 8
     { echo "== pmity-drop process"; vmrun 'pgrep -af pmity-drop'; echo "== its output"; vmrun 'cat /tmp/pmity-drop.log';

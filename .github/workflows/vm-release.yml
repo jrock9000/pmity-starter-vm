@@ -471,6 +471,7 @@ jobs:
           DISPLAY: ':99'
           OUTD: ${{ env.W }}/desktop-report
           STRICT: '1'
+          FRONTEND: gui       # VirtualBox's window, as a student has it (headless VirtualBox has no host clipboard)
         run: |
           set -euo pipefail
           sudo rm -rf "$W/course/ova/build"     # the build's raw disk; only out/pmity-lab.ova is used from here on
