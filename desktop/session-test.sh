@@ -180,21 +180,35 @@ else
     result "clipboard not tested (no X display or xclip on this computer)"
 fi
 
-say "host-to-guest drag and drop of a file onto the desktop (VirtualBox's IGuestDnDTarget)"
-F=pmity-dnd-test-$P.txt
-echo "pmity drag and drop test $P $(date -u)" > "/tmp/$F"
-python3 "$HERE/dnd.py" "$VM" "/tmp/$F" 2>&1 | tee "$O/dnd.txt"
+# host-to-guest drag and drop of a file (VirtualBox's IGuestDnDTarget), onto the desktop and into a Files window, with
+# copy only and with copy, move and link offered (what a file manager's drag offers)
+drop() {  # drop NAME OFFER WHERE: WHERE = desktop or files
+    local name=$1 offer=$2 where=$3 F=pmity-dnd-$P-$1.txt
+    echo "pmity drag and drop test $P $name $(date -u)" > "/tmp/$F"
+    say "drop $name: onto the $where, offering $offer"
+    { echo "=== $name: $where, offering $offer"; python3 "$HERE/dnd.py" "$VM" "/tmp/$F" "$offer" 2>&1; } >> "$O/dnd.txt"
+    sleep 8
+    shot "5-drop-$name"
+    local found; found=$(vmrun "find /home/student /tmp -xdev -name '$F' 2>/dev/null" | head -1)
+    if [ -n "$found" ] && [ "$(vmrun "cat '$found'")" = "$(cat "/tmp/$F")" ]; then
+        result "drag and drop $name ($where, offering $offer): the file arrived intact in $(dirname "$found")"
+    else
+        result "DRAG AND DROP $name ($where, offering $offer): the file did not arrive"; DNDFAIL=$((DNDFAIL+1))
+    fi
+}
+DNDFAIL=0
+drop D1 copy desktop
+drop D2 all desktop
+# a Files window on ~/Downloads, filling the screen (xdotool is put in the VM for the test only)
+sudo_vm "DEBIAN_FRONTEND=noninteractive apt-get install -y -q xdotool" >/dev/null 2>&1
+vmrun "DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus setsid nautilus --new-window /home/student/Downloads >/dev/null 2>&1 < /dev/null &"
 sleep 8
-shot 5-after-drop
-found=$(vmrun "find /home/student /tmp -xdev -name '$F' 2>/dev/null")
-echo "== files named $F in the VM: $found" | tee -a "$O/dnd.txt"
-if [ -n "$found" ]; then
-    same=$(vmrun "cat '$(echo "$found" | head -1)'")
-    if [ "$same" = "$(cat "/tmp/$F")" ]; then result "drag and drop: the file arrived intact ($(echo $found))"
-    else result "drag and drop: file arrived, content differs"; FAIL=1; fi
-else
-    result "DRAG AND DROP: the file did not arrive"; FAIL=1
-fi
+vmrun "DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority xdotool search --onlyvisible --name Downloads windowactivate --sync windowsize 100% 100% windowmove 0 0" >/dev/null 2>&1
+sleep 3; shot 5-files-window
+drop D3 all files
+drop D4 copy files
+# the student-facing promise: a file dragged from the laptop (copy, move, link offered) lands in a Files window
+case $(grep -c 'DRAG AND DROP D3' "$OUTD/results.txt") in 0) ;; *) FAIL=1 ;; esac
 sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'dnd|drag' | tail -40 > "$O/journal-dnd.txt"
 
 # VirtualBox's own log of the VM (shared clipboard and drag and drop, host side) and the VM's, after the tests
