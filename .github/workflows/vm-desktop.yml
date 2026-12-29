@@ -81,14 +81,10 @@ jobs:
           VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
           rm -f pmity-lab.ova
           VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
-      - name: Z1 student on Xorg (login screen Wayland), vmware driver, as the new build will be; redraw nudges
+      - name: C1 the new build's desktop settings, no manual help after login
         if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, NUDGE: '1' }
-        run: bash desktop/session-test.sh Z1-xorg-vmware
-      - name: Z2 the same with the modesetting driver
-        if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, NUDGE: '1', XDRIVER: modesetting }
-        run: bash desktop/session-test.sh Z2-xorg-modesetting
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, CANDIDATE: '1' }
+        run: bash desktop/session-test.sh C1-candidate
       - name: Results
         if: always()
         run: cat "$OUTD/results.txt" 2>/dev/null || true

@@ -12,6 +12,7 @@
 #   ACCEL3D=1               the VM's 3D acceleration on
 #   DND=bidirectional       the VM's drag-and-drop mode (default: as the VM has it)
 #   NO_UPGRADE=1            Prompt=never in /etc/update-manager/release-upgrades (no "Upgrade Available" window)
+#   CANDIDATE=1             install desktop/candidate/ as the new build does: Xorg modesetting driver, display refresh at login
 #   NUDGE=1                 after login, try ways to make the display redraw (xrandr in the student session)
 # The script prints RESULT lines; with STRICT=1 it exits 1 unless the desktop is drawn and the drop arrives.
 set -u
@@ -64,6 +65,11 @@ fi
 if [ -n "${GDM_XORG:-}" ]; then
     sudo_vm "sed -i 's/^#\?WaylandEnable=.*/WaylandEnable=false/' /etc/gdm3/custom.conf"
     sudo_vm "grep -q '^WaylandEnable=false' /etc/gdm3/custom.conf || sed -i 's/^\[daemon\]\$/[daemon]\nWaylandEnable=false/' /etc/gdm3/custom.conf"
+    changed=1
+fi
+if [ -n "${CANDIDATE:-}" ]; then
+    for f in 20-pmity-display.conf pmity-display-refresh pmity-display-refresh.desktop; do vmrun "cat > /tmp/$f" < "$HERE/candidate/$f"; done
+    sudo_vm "sh -c 'install -D -m 644 /tmp/20-pmity-display.conf /etc/X11/xorg.conf.d/20-pmity-display.conf && install -m 755 /tmp/pmity-display-refresh /usr/local/bin/ && install -m 644 /tmp/pmity-display-refresh.desktop /etc/xdg/autostart/'"
     changed=1
 fi
 if [ -n "${NO_UPGRADE:-}" ]; then
@@ -141,11 +147,13 @@ if [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null; then
     t1="pmity host to VM $P $RANDOM"
     # xclip -i stays in the background to own the selection: its output goes nowhere, or SSH would wait for it forever
     printf '%s' "$t1" | xclip -selection clipboard -i >/dev/null 2>&1; sleep 4
-    got=$(vmrun "$GX timeout 10 xclip -selection clipboard -o 2>&1")
+    vmrun "$GX timeout 10 xclip -selection clipboard -o -t TARGETS 2>&1" > "$O/clipboard-vm-targets.txt"
+    got=$(vmrun "$GX timeout 10 xclip -selection clipboard -o -t UTF8_STRING 2>&1")
     [ "$got" = "$t1" ] && result "clipboard laptop -> VM: ok" || { result "CLIPBOARD laptop -> VM: got '$got'"; FAIL=1; }
     t2="pmity VM to host $P $RANDOM"
     vmrun "printf '%s' '$t2' | $GX xclip -selection clipboard -i >/dev/null 2>&1; sleep 1"; sleep 4
-    got=$(timeout 10 xclip -selection clipboard -o 2>&1)
+    timeout 10 xclip -selection clipboard -o -t TARGETS > "$O/clipboard-host-targets.txt" 2>&1
+    got=$(timeout 10 xclip -selection clipboard -o -t UTF8_STRING 2>&1)
     [ "$got" = "$t2" ] && result "clipboard VM -> laptop: ok" || { result "CLIPBOARD VM -> laptop: got '$got'"; FAIL=1; }
 else
     result "clipboard not tested (no X display or xclip on this computer)"
@@ -168,6 +176,9 @@ else
 fi
 sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'dnd|drag' | tail -40 > "$O/journal-dnd.txt"
 
+# VirtualBox's own log of the VM (shared clipboard and drag and drop, host side) and the VM's, after the tests
+grep -hiE 'shcl|clipboard|dnd|drag' /mnt/vms/"$VM"/Logs/VBox.log > "$O/vbox-log-clipboard-dnd.txt" 2>/dev/null
+sudo_vm journalctl -b --no-pager 2>/dev/null | grep -iE 'shcl|clipboard' | tail -60 > "$O/journal-clipboard.txt"
 say "power off"
 sudo_vm systemctl poweroff >/dev/null 2>&1
 for i in $(seq 1 40); do VBoxManage showvminfo "$VM" --machinereadable | grep -q '^VMState="poweroff"' && break; sleep 3; done

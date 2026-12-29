@@ -1,0 +1,10 @@
+#!/bin/sh
+# pmity-display-refresh: runs once when a desktop session starts (/etc/xdg/autostart/pmity-display-refresh.desktop).
+# In VirtualBox (VMSVGA display) an Xorg session's screen stays black after login until its display mode is set again;
+# a resized VirtualBox window does that, and so does this. Found and checked in real VirtualBox by vm-desktop.yml
+# (jrock9000/pmity-starter-vm). Nothing to do in a Wayland session.
+[ "${XDG_SESSION_TYPE:-}" = x11 ] || exit 0
+sleep 2
+for o in $(xrandr 2>/dev/null | awk '/ connected/ {print $1}'); do
+    xrandr --output "$o" --auto
+done

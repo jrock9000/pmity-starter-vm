@@ -32,19 +32,21 @@ try:
     w, h, *_ = disp.getScreenResolution(0)
     x, y = int(w) // 2, int(h) // 2
     print(f"screen {w}x{h}; dropping at {x},{y}")
-    fmts = ["text/uri-list"]
+    # what a file manager on the student's laptop offers when a file is dragged (VirtualBox passes it on)
+    fmts = ["text/uri-list", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"]
     copy = C.DnDAction_Copy
+    allowed = [C.DnDAction_Copy, C.DnDAction_Move, C.DnDAction_Link]
     fmt = ""
     for attempt in range(1, 4):
         # a real drag: the pointer enters the window and moves over the target for a moment before the button is let go
-        act = tgt.enter(0, x - 40, y - 40, copy, [copy], fmts)
+        act = tgt.enter(0, x - 40, y - 40, copy, allowed, fmts)
         print(f"try {attempt}: enter ->", act)
         for i in range(8):
             time.sleep(0.4)
-            act = tgt.move(0, x - 40 + 5 * i, y - 40 + 5 * i, copy, [copy], fmts)
+            act = tgt.move(0, x - 40 + 5 * i, y - 40 + 5 * i, copy, allowed, fmts)
         print(f"try {attempt}: move ->", act)
         time.sleep(1)
-        res = tgt.drop(0, x, y, copy, [copy], fmts)
+        res = tgt.drop(0, x, y, copy, allowed, fmts)
         print(f"try {attempt}: drop ->", res)
         # drop returns (action, format): the action the guest chose, and the format it asked for
         fmt = next((v for v in res if isinstance(v, str)), "") if isinstance(res, (list, tuple)) else ""

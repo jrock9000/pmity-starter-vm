@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PMITY display refresh
+Comment=Redraws the screen once after login (VirtualBox, Xorg)
+Exec=/usr/local/bin/pmity-display-refresh
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
