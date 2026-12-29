@@ -32,8 +32,8 @@ try:
     w, h, *_ = disp.getScreenResolution(0)
     x, y = int(w) // 2, int(h) // 2
     print(f"screen {w}x{h}; dropping at {x},{y}")
-    # what a file manager on the student's laptop offers when a file is dragged (VirtualBox passes it on)
-    fmts = ["text/uri-list", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"]
+    # a file dragged from the student's laptop arrives as a file list; VirtualBox wants the guest to settle on one format
+    fmts = ["text/uri-list"]
     copy = C.DnDAction_Copy
     allowed = [C.DnDAction_Copy, C.DnDAction_Move, C.DnDAction_Link]
     fmt = ""

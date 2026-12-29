@@ -52,14 +52,10 @@ jobs:
           VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
           rm -f pmity-lab.ova
           VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
-      - name: C1 the new build's desktop settings, no manual help after login
+      - name: G1 the new build's desktop settings, in VirtualBox's window (clipboard with this computer's)
         if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, CANDIDATE: '1' }
-        run: bash desktop/session-test.sh C1-candidate
-      - name: C2 the same with VirtualBox's own Guest Additions (this VirtualBox's version)
-        if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, CANDIDATE: '1', GA_UPSTREAM: '1' }
-        run: bash desktop/session-test.sh C2-candidate-ga-upstream
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', NO_UPGRADE: '1', DND: bidirectional, CANDIDATE: '1', FRONTEND: gui }
+        run: bash desktop/session-test.sh G1-candidate-gui
       - name: Results
         if: always()
         run: cat "$OUTD/results.txt" 2>/dev/null || true

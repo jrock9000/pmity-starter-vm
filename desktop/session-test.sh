@@ -15,6 +15,8 @@
 #   CANDIDATE=1             install desktop/candidate/ as the new build does: Xorg modesetting driver, display refresh at login
 #   GA_UPSTREAM=1           replace Ubuntu's VirtualBox guest tools (7.0.16) with VirtualBox's own Guest Additions of
 #                           this computer's VirtualBox version (VBoxLinuxAdditions.run from its ISO), then reboot
+#   FRONTEND=gui            start the VM in VirtualBox's window (on $DISPLAY) as a student does; headless VirtualBox
+#                           runs its shared clipboard in "headless mode", without this computer's clipboard
 #   NUDGE=1                 after login, try ways to make the display redraw (xrandr in the student session)
 # The script prints RESULT lines; with STRICT=1 it exits 1 unless the desktop is drawn and the drop arrives.
 set -u
@@ -46,7 +48,7 @@ VBoxManage modifyvm "$VM" --accelerate-3d "$([ -n "${ACCEL3D:-}" ] && echo on ||
 VBoxManage showvminfo "$VM" --machinereadable | grep -iE '^(vram|graphicscontroller|accelerate3d|audio|audio_out|clipboard|draganddrop)=' | tee "$O/settings.txt"
 
 say "starting the VM headless"
-VBoxManage startvm "$VM" --type headless
+VBoxManage startvm "$VM" --type "${FRONTEND:-headless}"
 for i in $(seq 1 90); do vmrun true 2>/dev/null && break; sleep 5; done
 vmrun true || { say "no SSH after 450 s"; shot no-ssh; result "no SSH"; exit 1; }
 say "SSH answers"
