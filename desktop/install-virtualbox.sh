@@ -5,13 +5,21 @@
 set -euxo pipefail
 MF=${1:?machine folder}
 : "${DISPLAY:?set DISPLAY (for example :99) in the job environment}"
+# Ubuntu's own VirtualBox goes first: vm-release.yml installs it earlier in the same job to write the .ova, its kernel
+# module does not build on the runner's kernel, and its half-configured packages make every later apt-get install fail
+# (run 52483849445). It cannot stay beside Oracle's VirtualBox anyway.
+pkill -x VBoxSVC 2>/dev/null || true
+ubuntu_vbox=$(dpkg-query -W -f '${Package} ${Status}\n' 'virtualbox*' 2>/dev/null | awk '$1 !~ /^virtualbox-[0-9]/ && $NF != "not-installed" {print $1}' || true)
+if [ -n "$ubuntu_vbox" ]; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $ubuntu_vbox || sudo dpkg --purge --force-all $ubuntu_vbox
+fi
+if dpkg-query -W -f '${Package} ${Status}\n' 'virtualbox*' 2>/dev/null | awk '$1 !~ /^virtualbox-[0-9]/ && $NF != "not-installed"' | grep .; then
+    echo "::error::Ubuntu's VirtualBox packages are still installed"; exit 1
+fi
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb xclip sshpass python3-pil python3-setuptools "linux-headers-$(uname -r)"
 pgrep -x Xvfb >/dev/null || (Xvfb "$DISPLAY" -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &)
 sleep 2
-# Ubuntu's own VirtualBox (vm-release.yml uses it to write the .ova) cannot stay beside Oracle's
-pkill -x VBoxSVC 2>/dev/null || true
-sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y -q 'virtualbox' 'virtualbox-dkms' 'virtualbox-qt' 'virtualbox-source' 2>/dev/null || true
 # Oracle's signing key; two addresses, with retries (a cut-off download gives gpg nothing to read)
 for u in https://www.virtualbox.org/download/oracle_vbox_2016.asc https://download.virtualbox.org/virtualbox/debian/oracle_vbox_2016.asc; do
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/oracle_vbox_2016.asc "$u" &&

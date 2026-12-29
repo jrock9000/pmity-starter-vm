@@ -36,6 +36,9 @@ jobs:
       - name: VirtualBox 7.2 from virtualbox.org, its kernel driver, Python API, X display for the clipboard
         run: |
           mkdir -p "$OUTD"
+          # as in vm-release.yml: Ubuntu's VirtualBox, installed to write the .ova, is half-configured when this runs
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q virtualbox || true
+          dpkg -l 'virtualbox*' | grep -E '^.. +virtualbox' || true
           bash desktop/install-virtualbox.sh /mnt/vms
           sudo mkdir -p /mnt/ova && sudo chown "$USER" /mnt/ova
       - name: The class VM, as published
