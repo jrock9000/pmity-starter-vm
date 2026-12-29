@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""desktop/dnd.py VM FILE [copy|all]: drop FILE from this computer onto the middle of the running VM's screen, through VirtualBox's
+"""desktop/dnd.py VM FILE [copy|all] [X Y]: drop FILE from this computer onto the middle of the running VM's screen, through VirtualBox's
 own API (IGuestDnDTarget: enter, move, drop, sendData), which is what the VirtualBox window does when a student drags a
 file from their laptop onto the VM. Prints each step's result; exit 0 only when VirtualBox reports the data sent."""
 import sys
@@ -8,6 +8,7 @@ import traceback
 
 vm_name, path = sys.argv[1], sys.argv[2]
 offer = sys.argv[3] if len(sys.argv) > 3 else "all"   # all = copy, move and link, as a file manager's drag offers
+at = (int(sys.argv[4]), int(sys.argv[5])) if len(sys.argv) > 5 else None   # drop point; default the screen's middle
 try:
     from vboxapi import VirtualBoxManager
 except Exception as e:  # noqa: BLE001
@@ -31,7 +32,7 @@ try:
             print(f"target {attr}: n/a ({e})")
     disp = session.console.display
     w, h, *_ = disp.getScreenResolution(0)
-    x, y = int(w) // 2, int(h) // 2
+    x, y = at if at else (int(w) // 2, int(h) // 2)
     print(f"screen {w}x{h}; dropping at {x},{y}")
     # a file dragged from the student's laptop arrives as a file list; VirtualBox wants the guest to settle on one format
     fmts = ["text/uri-list"]

@@ -182,11 +182,11 @@ fi
 
 # host-to-guest drag and drop of a file (VirtualBox's IGuestDnDTarget), onto the desktop and into a Files window, with
 # copy only and with copy, move and link offered (what a file manager's drag offers)
-drop() {  # drop NAME OFFER WHERE: WHERE = desktop or files
+drop() {  # drop NAME OFFER WHERE [X Y]: WHERE names the target for the report; X Y = drop point (default: the middle)
     local name=$1 offer=$2 where=$3 F=pmity-dnd-$P-$1.txt
     echo "pmity drag and drop test $P $name $(date -u)" > "/tmp/$F"
     say "drop $name: onto the $where, offering $offer"
-    { echo "=== $name: $where, offering $offer"; python3 "$HERE/dnd.py" "$VM" "/tmp/$F" "$offer" 2>&1; } >> "$O/dnd.txt"
+    { echo "=== $name: $where, offering $offer"; python3 "$HERE/dnd.py" "$VM" "/tmp/$F" "$offer" ${4:-} ${5:-} 2>&1; } >> "$O/dnd.txt"
     sleep 8
     shot "5-drop-$name"
     local found; found=$(vmrun "find /home/student /tmp -xdev -name '$F' 2>/dev/null" | head -1)
@@ -210,14 +210,18 @@ vmrun "$GX setsid gnome-terminal >/dev/null 2>&1 < /dev/null &"; sleep 8; front 
 shot 5-terminal
 drop T2 all terminal
 if [ -x "$HERE/candidate/pmity-drop" ] && vmrun 'test -x /usr/local/bin/pmity-drop'; then
-    vmrun "pkill -f gnome-terminal-server; pkill -x nautilus" ; sleep 2
+    vmrun "pkill -f gnome-terminal-server; $GX nautilus -q" >/dev/null 2>&1; sleep 3
     vmrun "$GX setsid /usr/local/bin/pmity-drop >/tmp/pmity-drop.log 2>&1 < /dev/null &"; sleep 8
     { echo "== pmity-drop process"; vmrun 'pgrep -af pmity-drop'; echo "== its output"; vmrun 'cat /tmp/pmity-drop.log';
       echo "== windows"; vmrun "$GX xdotool search --onlyvisible --name 'Drop files here'"; } >> "$O/dnd.txt" 2>&1
     front 'Drop files here'
     shot 5-drop-window
-    drop T1 all drop-window
-    drop T1b copy drop-window
+    # the drop point: the middle of the drop window, wherever it is
+    eval "$(vmrun "$GX xdotool search --onlyvisible --name 'Drop files here' getwindowgeometry --shell" | tail -6)"
+    cx=$((X + WIDTH / 2)); cy=$((Y + HEIGHT / 2))
+    say "drop window at ${X},${Y} ${WIDTH}x${HEIGHT}; dropping at ${cx},${cy}"
+    drop T1 all drop-window "$cx" "$cy"
+    drop T1b copy drop-window "$cx" "$cy"
     shot 5-drop-window-after
     vmrun 'ls -la ~/Downloads | grep pmity-dnd' | tee -a "$O/dnd.txt"
     # the student-facing promise: a file dragged from the laptop lands in Downloads through the drop window
