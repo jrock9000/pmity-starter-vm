@@ -77,14 +77,18 @@ jobs:
           VBoxManage import pmity-lab.ova --vsys 0 --vmname "$VM" >/dev/null
           rm -f pmity-lab.ova
           VBoxManage showvminfo "$VM" --machinereadable | tee "$OUTD/vminfo-as-imported.txt" | grep -iE '^(clipboard|draganddrop|graphicscontroller|vram|accelerate3d|memory|cpus|ostype)'
-      - name: X1 Xorg session, vmware driver, 128 MB video memory
+      - name: Y1 login screen and session on Xorg (WaylandEnable=false), vmware driver
         if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1' }
-        run: bash desktop/session-test.sh X1-xorg-vmware
-      - name: X2 Xorg session, modesetting driver, 128 MB video memory
+        env: { GDM_XORG: '1', VRAM: '128', NO_WELCOME: '1', DND: bidirectional }
+        run: bash desktop/session-test.sh Y1-gdmxorg-vmware
+      - name: Y2 login screen and session on Xorg, modesetting driver
         if: always() && steps.vm.outcome == 'success'
-        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', XDRIVER: modesetting }
-        run: bash desktop/session-test.sh X2-xorg-modesetting
+        env: { GDM_XORG: '1', VRAM: '128', NO_WELCOME: '1', DND: bidirectional, XDRIVER: modesetting }
+        run: bash desktop/session-test.sh Y2-gdmxorg-modesetting
+      - name: Y3 Xorg session only, 3D acceleration on
+        if: always() && steps.vm.outcome == 'success'
+        env: { SESSION: xorg, VRAM: '128', NO_WELCOME: '1', DND: bidirectional, ACCEL3D: '1' }
+        run: bash desktop/session-test.sh Y3-xorg-3d
       - name: Results
         if: always()
         run: cat "$OUTD/results.txt" 2>/dev/null || true

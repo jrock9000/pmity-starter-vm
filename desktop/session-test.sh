@@ -8,6 +8,9 @@
 #   XDRIVER=modesetting     make Xorg use its modesetting driver (/etc/X11/xorg.conf.d) instead of the vmware one
 #   VRAM=128                the VM's video memory in MB
 #   NO_WELCOME=1            mark GNOME Initial Setup done for student (no "Welcome to Ubuntu" window)
+#   GDM_XORG=1              WaylandEnable=false in /etc/gdm3/custom.conf: the login screen and every session use Xorg
+#   ACCEL3D=1               the VM's 3D acceleration on
+#   DND=bidirectional       the VM's drag-and-drop mode (default: as the VM has it)
 # The script prints RESULT lines; with STRICT=1 it exits 1 unless the desktop is drawn and the drop arrives.
 set -u
 P=${1:?name}
@@ -25,7 +28,15 @@ sudo_vm() { $SSH "echo pmity | sudo -S -p '' $*"; }
 FAIL=0
 result() { echo "RESULT $P: $*" | tee -a "$O/result.txt" "$OUTD/results.txt"; }
 
+# every variant starts from the VM as imported: a snapshot taken before the first one, restored before each
+if VBoxManage snapshot "$VM" list --machinereadable 2>/dev/null | grep -q '"as-imported"'; then
+    VBoxManage snapshot "$VM" restore as-imported >/dev/null
+else
+    VBoxManage snapshot "$VM" take as-imported >/dev/null
+fi
 [ -n "${VRAM:-}" ] && VBoxManage modifyvm "$VM" --vram "$VRAM"
+[ -n "${DND:-}" ] && VBoxManage modifyvm "$VM" --drag-and-drop "$DND"
+VBoxManage modifyvm "$VM" --accelerate-3d "$([ -n "${ACCEL3D:-}" ] && echo on || echo off)"
 VBoxManage showvminfo "$VM" --machinereadable | grep -iE '^(vram|graphicscontroller|accelerate3d|audio|audio_out|clipboard|draganddrop)=' | tee "$O/settings.txt"
 
 say "starting the VM headless"
@@ -47,6 +58,11 @@ if [ "${XDRIVER:-}" = modesetting ]; then
     printf 'Section "Device"\n    Identifier "VirtualBox VMSVGA"\n    Driver "modesetting"\nEndSection\n' | vmrun 'cat > /tmp/20-pmity-display.conf'
     sudo_vm "sh -c 'mkdir -p /etc/X11/xorg.conf.d && cp /tmp/20-pmity-display.conf /etc/X11/xorg.conf.d/'"; changed=1
 fi
+if [ -n "${GDM_XORG:-}" ]; then
+    sudo_vm "sed -i 's/^#\?WaylandEnable=.*/WaylandEnable=false/' /etc/gdm3/custom.conf"
+    sudo_vm "grep -q '^WaylandEnable=false' /etc/gdm3/custom.conf || sed -i 's/^\[daemon\]\$/[daemon]\nWaylandEnable=false/' /etc/gdm3/custom.conf"
+    changed=1
+fi
 if [ -n "${NO_WELCOME:-}" ]; then
     vmrun 'mkdir -p ~/.config && echo yes > ~/.config/gnome-initial-setup-done'
 fi
@@ -63,6 +79,8 @@ enter; sleep 4; shot 2-password
 VBoxManage controlvm "$VM" keyboardputstring pmity; sleep 1; enter
 sleep 60
 shot 3-after-login
+c=$(colours "$O/3-after-login.png"); n=${c##*colours: }
+if [ "${n:-0}" -gt 50 ] 2>/dev/null; then result "desktop drawn after login, no resize ($c)"; else result "BLACK AFTER LOGIN until the window is resized ($c)"; FAIL=1; fi
 # a laptop-sized VirtualBox window: the size hint the VirtualBox window sends when the student resizes it
 VBoxManage controlvm "$VM" setvideomodehint 1440 900 32
 sleep 20
