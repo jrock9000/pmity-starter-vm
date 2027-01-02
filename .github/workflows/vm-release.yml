@@ -492,15 +492,16 @@ jobs:
           else echo "ok   no sound card"; fi
           bash desktop/session-test.sh release || bad=1
           # start time in VirtualBox (hardware virtualisation, as on a laptop): Ubuntu's services must reach the desktop
-          # target within 60 s. A student laptop under Hyper-V took 1 min 27 s before the faster-start changes (2027-01-02)
+          # target within 20 s. The release before the faster-start changes took 18.4 s here (vm-desktop 53293091022) and
+          # 1 min 27 s on a student laptop under Hyper-V (2027-01-02): the new VM must be no slower than it
           python3 - "$OUTD/release/startup.txt" <<'PY' || bad=1
           import re, sys
           s = open(sys.argv[1]).read() if __import__("os").path.exists(sys.argv[1]) else ""
           m = re.search(r"graphical.target reached after (?:(\d+)min )?([\d.]+)(ms|s) in userspace", s)
           if not m: print("::error::no start time from the VM (startup.txt)"); sys.exit(1)
           t = int(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
-          print(f"start time in VirtualBox: {t:.1f} s in userspace (limit 60 s)")
-          sys.exit(0 if t <= 60 else (print("::error::the VM takes longer than 60 s to reach the desktop in VirtualBox") or 1))
+          print(f"start time in VirtualBox: {t:.1f} s in userspace (limit 20 s; the release before: 18.4 s)")
+          sys.exit(0 if t <= 20 else (print("::error::the VM takes longer than 20 s to reach the desktop in VirtualBox") or 1))
           PY
           VBoxManage unregistervm pmity-lab --delete >/dev/null 2>&1 || true
           cat "$OUTD/results.txt"
