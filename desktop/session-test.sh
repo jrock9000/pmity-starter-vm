@@ -107,6 +107,9 @@ fi
 for i in $(seq 1 60); do vmrun 'pgrep -u gdm gnome-shell >/dev/null' && break; sleep 5; done
 sleep 25
 shot 1-login-screen
+# how long the VM took to start in this VirtualBox, and its slowest services (a student laptop took 1 min 45 s on 2027-01-02)
+vmrun 'systemd-analyze; systemd-analyze blame | head -15' > "$O/startup.txt" 2>&1 || true
+result "startup: $(head -1 "$O/startup.txt")"
 say "log in: Enter on the user, then the password"
 enter; sleep 4; shot 2-password
 VBoxManage controlvm "$VM" keyboardputstring pmity; sleep 1; enter

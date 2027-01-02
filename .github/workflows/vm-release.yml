@@ -481,9 +481,15 @@ jobs:
           mkdir -p "$OUTD"
           VBoxManage showvminfo pmity-lab --machinereadable > "$OUTD/vminfo-as-imported.txt"
           bad=0
-          for want in 'draganddrop="bidirectional"' 'clipboard="bidirectional"' 'audio_out="on"' 'vram=128' 'graphicscontroller="vmsvga"'; do
+          for want in 'draganddrop="bidirectional"' 'clipboard="bidirectional"' 'vram=128' 'graphicscontroller="vmsvga"'; do
             grep -qx "$want" "$OUTD/vminfo-as-imported.txt" && echo "ok   $want" || { echo "::error::the VM's settings lack $want"; bad=1; }
           done
+          # no sound card: under Windows' Hyper-V (VirtualBox's green turtle) the HD Audio card made the VM crawl, no
+          # picture after 7 minutes on a student laptop (2027-01-02). The .ova's own settings must not switch it on.
+          grep -iE '^audio' "$OUTD/vminfo-as-imported.txt" || true
+          if tar -xOf "$W/course/ova/out/pmity-lab.ova" --wildcards '*.ovf' | grep -q '<AudioAdapter[^>]*enabled="true"'; then
+            echo "::error::the VM has a sound card switched on"; bad=1
+          else echo "ok   no sound card"; fi
           bash desktop/session-test.sh release || bad=1
           VBoxManage unregistervm pmity-lab --delete >/dev/null 2>&1 || true
           cat "$OUTD/results.txt"
